@@ -43,7 +43,7 @@ class ImvideoConan(ConanFile):
         "ffmpeg/*:disable_all_encoders": True,
     }
     exports_sources = (
-        "CMakeLists.txt", "cmake/*", "include/*", "src/*", "tests/*", "LICENSE"
+        "CMakeLists.txt", "include/*", "src/*", "tests/*", "LICENSE"
     )
 
     def requirements(self):

@@ -19,9 +19,7 @@ add_library(imvideo
 add_library(imvideo::imvideo ALIAS imvideo)
 target_compile_features(imvideo PUBLIC cxx_std_17)
 target_include_directories(imvideo
-    PUBLIC
-        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-        $<INSTALL_INTERFACE:include>
+    PUBLIC include
     PRIVATE src
 )
 target_link_libraries(imvideo
@@ -40,25 +38,12 @@ if(WIN32)
 endif()
 set_target_properties(imvideo PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 include(GNUInstallDirs)
-include(CMakePackageConfigHelpers)
-install(TARGETS imvideo EXPORT imvideoTargets
+install(TARGETS imvideo
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(EXPORT imvideoTargets FILE imvideoTargets.cmake NAMESPACE imvideo:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/imvideo)
-configure_package_config_file(cmake/imvideoConfig.cmake.in
-    ${CMAKE_CURRENT_BINARY_DIR}/imvideoConfig.cmake
-    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/imvideo
-)
-write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/imvideoConfigVersion.cmake
-    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion
-)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/imvideoConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/imvideoConfigVersion.cmake
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/imvideo
-)
 
 if(IMVIDEO_BUILD_TESTS)
     enable_testing()
