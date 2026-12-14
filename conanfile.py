@@ -112,3 +112,5 @@ class ImvideoConan(ConanFile):
             self.cpp_info.frameworks = ["OpenGL"]
         elif self.settings.os == "Linux":
             self.cpp_info.system_libs = ["GL"]
+        elif self.settings.os == "Windows":
+            self.cpp_info.system_libs = ["opengl32", "ws2_32"]
