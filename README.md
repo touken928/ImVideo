@@ -20,9 +20,6 @@ exposes decoded video through a small pipeline:
 Source -> Player -> Frame -> Renderer -> OpenGL texture
 ```
 
-See the [architecture notes](docs/architecture.md) for module responsibilities,
-thread ownership, bounded queues, hot paths and verification commands.
-
 The library uses OpenGL for rendering. It does not depend on a window toolkit;
 the host may use GLFW, SDL3, Qt, or another OpenGL context provider.
 
@@ -40,27 +37,23 @@ and link `imvideo::imvideo` after `find_package(imvideo CONFIG REQUIRED)`.
 
 ## WebAssembly (experimental)
 
-The core library supports Emscripten, pthreads and WebGL 2. The
-[WebAssembly build and host requirements](docs/wasm-design.md) cover the
-cross-compilation profile, virtual filesystem inputs, rendering and caller-owned
-audio integration. Applications provide their own browser host.
+The core library supports Emscripten, pthreads and WebGL 2 with the
+`profiles/emscripten` cross-compilation profile, virtual filesystem inputs,
+and caller-owned audio integration. Applications provide their own browser host.
 GitHub Actions also builds the WASM package and runs the installed-package
-consumer in Chromium. See the [WASM test commands](docs/wasm-design.md#构建与运行测试).
+consumer in Chromium.
 
 ## Code formatting
 
-The project is formatted with clang-format 22.1.8. Install the pinned version
-and format every tracked C/C++ source and header before submitting changes:
+The project is formatted with clang-format 22.1.8. Use `uvx` to run the pinned
+version on tracked C++ sources and headers before submitting changes:
 
 ```sh
-python -m pip install "clang-format==22.1.8"
-python tools/format.py --write
-python tools/format.py
+git ls-files -z '*.hpp' '*.cpp' | xargs -0 uvx --from clang-format==22.1.8 clang-format -i
+git ls-files -z '*.hpp' '*.cpp' | xargs -0 uvx --from clang-format==22.1.8 clang-format --dry-run --Werror
 ```
 
-The script includes core, tests and the desktop example, including newly created
-files, and excludes build/dependency caches. Use `--clang-format /path/to/clang-format`
-to select a binary. GitHub Actions runs the same check on every push.
+GitHub Actions runs the same check on every push.
 
 ## Build the example through the package
 

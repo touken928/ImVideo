@@ -24,17 +24,8 @@ bool AudioPipeline::open(AVCodecContext* codec, const std::shared_ptr<AudioSink>
     codec_ = codec;
     sink_ = sink;
     output_rate_ = codec->sample_rate > 0 ? static_cast<std::uint32_t>(codec->sample_rate) : 48000U;
-    output_channels_ = 2;
-    if (!configure_filter(rate)) {
-        release_processing();
-        sink_.reset();
-        codec_ = nullptr;
-        return false;
-    }
-    if (!sink_->open(static_cast<int>(output_rate_), static_cast<int>(output_channels_))) {
-        release_processing();
-        sink_.reset();
-        codec_ = nullptr;
+    if (!configure_filter(rate) || !sink_->open(static_cast<int>(output_rate_), static_cast<int>(output_channels_))) {
+        close();
         return false;
     }
     opened_ = true;
@@ -49,7 +40,6 @@ void AudioPipeline::close() {
     sink_.reset();
     codec_ = nullptr;
     applied_rate_ = 1.0;
-    wrote_samples_ = false;
     written_frames_ = 0;
 }
 
@@ -57,7 +47,6 @@ bool AudioPipeline::reset_tempo(double rate) {
     if (!configure_filter(rate)) return false;
     reset_resampler();
     if (opened_ && sink_) sink_->flush();
-    wrote_samples_ = false;
     written_frames_ = 0;
     return true;
 }
@@ -112,7 +101,6 @@ void AudioPipeline::release_processing() {
     sink_filter_ = nullptr;
     filtered_.reset();
     output_rate_ = 0;
-    output_channels_ = 0;
 }
 
 bool AudioPipeline::configure_filter(double rate) {
@@ -129,10 +117,11 @@ bool AudioPipeline::configure_filter(double rate) {
     if (!filtered_) filtered_ = make_av_frame();
     if (!filtered_) return false;
 
-    graph_ = avfilter_graph_alloc();
-    if (!graph_) return false;
+    using AvFilterGraphPtr = std::unique_ptr<AVFilterGraph, AvDeleter<AVFilterGraph, avfilter_graph_free>>;
+    AvFilterGraphPtr graph{avfilter_graph_alloc()};
+    if (!graph) return false;
 #if defined(__EMSCRIPTEN__)
-    graph_->nb_threads = 1;
+    graph->nb_threads = 1;
 #endif
 
     char layout[256]{};
@@ -145,29 +134,34 @@ bool AudioPipeline::configure_filter(double rate) {
                   codec_->sample_rate, codec_->sample_rate, sample_format, layout);
     const AVFilter* source_filter = avfilter_get_by_name("abuffer");
     const AVFilter* sink_filter = avfilter_get_by_name("abuffersink");
+    AVFilterContext* source = nullptr;
+    AVFilterContext* sink = nullptr;
     if (!source_filter || !sink_filter ||
-        avfilter_graph_create_filter(&source_, source_filter, "audio_source", arguments, nullptr, graph_) < 0)
+        avfilter_graph_create_filter(&source, source_filter, "audio_source", arguments, nullptr, graph.get()) < 0)
         return false;
 
-    AVFilterContext* previous = source_;
+    AVFilterContext* previous = source;
     double remaining = rate;
     int index = 0;
     while (remaining < 0.5 || remaining > 2.0) {
         const double stage_rate = remaining < 0.5 ? 0.5 : 2.0;
         remaining /= stage_rate;
-        if (!append_atempo(previous, stage_rate, index++)) return false;
+        if (!append_atempo(graph.get(), previous, stage_rate, index++)) return false;
     }
     // The normal-speed path needs no overlap/add tempo processing.
-    if (remaining != 1.0 && !append_atempo(previous, remaining, index)) return false;
+    if (remaining != 1.0 && !append_atempo(graph.get(), previous, remaining, index)) return false;
 
-    if (avfilter_graph_create_filter(&sink_filter_, sink_filter, "audio_sink", nullptr, nullptr, graph_) < 0 ||
-        avfilter_link(previous, 0, sink_filter_, 0) < 0 || avfilter_graph_config(graph_, nullptr) < 0)
+    if (avfilter_graph_create_filter(&sink, sink_filter, "audio_sink", nullptr, nullptr, graph.get()) < 0 ||
+        avfilter_link(previous, 0, sink, 0) < 0 || avfilter_graph_config(graph.get(), nullptr) < 0)
         return false;
+    graph_ = graph.release();
+    source_ = source;
+    sink_filter_ = sink;
     applied_rate_ = rate;
     return true;
 }
 
-bool AudioPipeline::append_atempo(AVFilterContext*& previous, double rate, int index) {
+bool AudioPipeline::append_atempo(AVFilterGraph* graph, AVFilterContext*& previous, double rate, int index) {
     AVFilterContext* filter = nullptr;
     const AVFilter* atempo = avfilter_get_by_name("atempo");
     if (!atempo) return false;
@@ -178,7 +172,7 @@ bool AudioPipeline::append_atempo(AVFilterContext*& previous, double rate, int i
     if (formatted.ec != std::errc{}) return false;
     *formatted.ptr = '\0';
     const std::string value = std::string("tempo=") + rate_text;
-    if (avfilter_graph_create_filter(&filter, atempo, name.c_str(), value.c_str(), nullptr, graph_) < 0 ||
+    if (avfilter_graph_create_filter(&filter, atempo, name.c_str(), value.c_str(), nullptr, graph) < 0 ||
         avfilter_link(previous, 0, filter, 0) < 0)
         return false;
     previous = filter;
@@ -240,7 +234,6 @@ void AudioPipeline::write_samples(const float* samples, std::size_t frames) {
     if (frames == 0) return;
     sink_->write(samples, frames);
     written_frames_ += frames;
-    wrote_samples_ = true;
 }
 
 } // namespace imvideo

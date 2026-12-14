@@ -13,6 +13,7 @@ public:
 
 private:
     bool initialize();
+    void release_resources() noexcept;
     GLuint program_ = 0;
     GLuint vao_ = 0;
     GLuint framebuffer_ = 0;

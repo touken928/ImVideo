@@ -1,5 +1,4 @@
-#include "ffmpeg_raii.hpp"
-#include "frame_internal.hpp"
+#include "display_converter.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -104,30 +103,28 @@ void DisplayConverter::reset() {
     sws_ = nullptr;
     av_buffer_pool_uninit(&rgba_pool_);
     pool_size_ = 0;
-    source_width_ = source_height_ = scaled_width_ = scaled_height_ = 0;
-    source_format_ = color_space_ = color_range_ = -1;
+    scaler_key_ = {};
     rotated_pixels_.clear();
 }
 
-AVFrame* DisplayConverter::convert(const AVFrame* source, const AVStream* stream, bool prefer_gpu,
-                                   DisplayGeometry* geometry) {
-    if (!source || source->width <= 0 || source->height <= 0) return nullptr;
+DisplayFrame DisplayConverter::convert(const AVFrame* source, const AVStream* stream, bool prefer_gpu) {
+    if (!source || source->width <= 0 || source->height <= 0) return {};
     int scaled_width = source->width;
     int scaled_height = source->height;
     AVRational sar = source->sample_aspect_ratio;
     if ((sar.num <= 0 || sar.den <= 0) && stream) sar = stream->sample_aspect_ratio;
     if (sar.num > 0 && sar.den > 0 && sar.num != sar.den) {
         const auto width = std::max<std::int64_t>(1, av_rescale(source->width, sar.num, sar.den));
-        if (width > maximum_display_dimension) return nullptr;
+        if (width > maximum_display_dimension) return {};
         scaled_width = static_cast<int>(width);
     }
     const int rotation = display_rotation_degrees(source, stream);
     const bool swap_axes = rotation == 90 || rotation == 270;
     const int output_width = swap_axes ? scaled_height : scaled_width;
     const int output_height = swap_axes ? scaled_width : scaled_height;
-    if (output_width > maximum_display_dimension || output_height > maximum_display_dimension) return nullptr;
+    if (output_width > maximum_display_dimension || output_height > maximum_display_dimension) return {};
 #if defined(__EMSCRIPTEN__)
-    if (static_cast<std::int64_t>(output_width) * output_height > maximum_web_pixels) return nullptr;
+    if (static_cast<std::int64_t>(output_width) * output_height > maximum_web_pixels) return {};
 #endif
     const DisplayGeometry display{output_width, output_height, rotation};
 #if defined(__EMSCRIPTEN__)
@@ -141,56 +138,44 @@ AVFrame* DisplayConverter::convert(const AVFrame* source, const AVStream* stream
             const int width = plane == 0 ? source->width : (source->width + 1) / 2;
             valid = valid && source->data[plane] && source->linesize[plane] >= width;
         }
-        if (valid) {
-            AVFrame* retained = av_frame_clone(source);
-            if (retained && geometry) *geometry = display;
-            return retained;
-        }
+        if (valid) return {AvFramePtr{av_frame_clone(source)}, display};
     }
 #else
     (void)prefer_gpu;
 #endif
-    AVFrame* output = rgba(source, display);
-    if (output && geometry) *geometry = {output_width, output_height, 0};
-    return output;
+    return {rgba(source, display), {output_width, output_height, 0}};
 }
 
-AVFrame* DisplayConverter::rgba(const AVFrame* source, const DisplayGeometry& geometry) {
-    if (!source || geometry.width <= 0 || geometry.height <= 0) return nullptr;
+AvFramePtr DisplayConverter::rgba(const AVFrame* source, const DisplayGeometry& geometry) {
+    if (!source || geometry.width <= 0 || geometry.height <= 0) return {};
     const int rotation = geometry.rotation;
     const bool swap_axes = rotation == 90 || rotation == 270;
     const int scaled_width = swap_axes ? geometry.height : geometry.width;
     const int scaled_height = swap_axes ? geometry.width : geometry.height;
-    const bool changed = !sws_ || source_width_ != source->width || source_height_ != source->height ||
-                         scaled_width_ != scaled_width || scaled_height_ != scaled_height ||
-                         source_format_ != source->format;
+    const ScalerKey next_key{source->width,  source->height,     scaled_width,       scaled_height,
+                             source->format, source->colorspace, source->color_range};
+    const bool shape_changed = !sws_ || !scaler_key_.shape_matches(next_key);
 
     // FFmpeg can normalize formats/flags internally (YUVJ and odd dimensions).
     // Querying its cache again can recreate the context and lose configured
     // colors even when our input is unchanged. Track the requested shape here.
-    if (changed)
+    if (shape_changed)
         sws_ =
             sws_getCachedContext(sws_, source->width, source->height, static_cast<AVPixelFormat>(source->format),
                                  scaled_width, scaled_height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
-    if (!sws_) return nullptr;
-    if (changed || color_space_ != source->colorspace || color_range_ != source->color_range) {
+    if (!sws_) return {};
+    if (shape_changed || !scaler_key_.colors_match(next_key)) {
         configure_scaler_colors(sws_, source);
-        source_width_ = source->width;
-        source_height_ = source->height;
-        scaled_width_ = scaled_width;
-        scaled_height_ = scaled_height;
-        source_format_ = source->format;
-        color_space_ = source->colorspace;
-        color_range_ = source->color_range;
+        scaler_key_ = next_key;
     }
 
     auto output = make_av_frame();
-    if (!output) return nullptr;
+    if (!output) return {};
     output->format = AV_PIX_FMT_RGBA;
     output->width = geometry.width;
     output->height = geometry.height;
     const int bytes = av_image_get_buffer_size(AV_PIX_FMT_RGBA, output->width, output->height, 32);
-    if (bytes <= 0) { return nullptr; }
+    if (bytes <= 0) return {};
     if (!rgba_pool_ || pool_size_ != bytes) {
         av_buffer_pool_uninit(&rgba_pool_);
         rgba_pool_ = av_buffer_pool_init(static_cast<std::size_t>(bytes), nullptr);
@@ -198,27 +183,21 @@ AVFrame* DisplayConverter::rgba(const AVFrame* source, const DisplayGeometry& ge
     }
     output->buf[0] = rgba_pool_ ? av_buffer_pool_get(rgba_pool_) : nullptr;
     if (!output->buf[0] || av_image_fill_arrays(output->data, output->linesize, output->buf[0]->data, AV_PIX_FMT_RGBA,
-                                                output->width, output->height, 32) < 0) {
-        return nullptr;
-    }
-    if (rotation == 0) {
-        std::uint8_t* destination[] = {output->data[0]};
-        int strides[] = {output->linesize[0]};
-        if (sws_scale(sws_, source->data, source->linesize, 0, source->height, destination, strides) <= 0) {
-            return nullptr;
-        }
-        return output.release();
-    }
+                                                output->width, output->height, 32) < 0)
+        return {};
 
-    rotated_pixels_.resize(static_cast<std::size_t>(scaled_width) * scaled_height * 4);
-    std::uint8_t* destination[] = {rotated_pixels_.data()};
-    int strides[] = {scaled_width * 4};
-    if (sws_scale(sws_, source->data, source->linesize, 0, source->height, destination, strides) <= 0) {
-        return nullptr;
+    std::uint8_t* destination[] = {output->data[0]};
+    int strides[] = {output->linesize[0]};
+    if (rotation != 0) {
+        rotated_pixels_.resize(static_cast<std::size_t>(scaled_width) * scaled_height * 4);
+        destination[0] = rotated_pixels_.data();
+        strides[0] = scaled_width * 4;
     }
-    rotate_rgba(rotated_pixels_.data(), scaled_width, scaled_height, scaled_width * 4, output->data[0],
-                output->linesize[0], rotation);
-    return output.release();
+    if (sws_scale(sws_, source->data, source->linesize, 0, source->height, destination, strides) <= 0) return {};
+    if (rotation != 0)
+        rotate_rgba(rotated_pixels_.data(), scaled_width, scaled_height, scaled_width * 4, output->data[0],
+                    output->linesize[0], rotation);
+    return output;
 }
 
 } // namespace imvideo

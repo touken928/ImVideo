@@ -1,12 +1,13 @@
 #include <imvideo/player.hpp>
 
 #include "audio_pipeline.hpp"
+#include "display_converter.hpp"
 #include "ffmpeg_raii.hpp"
 #include "frame_internal.hpp"
+#include "media_session.hpp"
 #include "packet_queue.hpp"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -26,10 +27,7 @@
 
 extern "C" {
 #include <libavcodec/avcodec.h>
-#include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
-#include <libavutil/hwcontext.h>
-#include <libavutil/pixdesc.h>
 }
 
 namespace imvideo {
@@ -53,42 +51,95 @@ constexpr auto audio_clock_poll_interval = std::chrono::milliseconds(2);
 constexpr auto audio_clock_poll_interval = std::chrono::milliseconds(10);
 #endif
 
-std::string ffmpeg_error(int code) {
-    char buffer[AV_ERROR_MAX_STRING_SIZE]{};
-    av_strerror(code, buffer, sizeof(buffer));
-    return buffer;
-}
-
-constexpr auto hardware_candidates() noexcept {
-#if defined(__EMSCRIPTEN__)
-    return std::array<AVHWDeviceType, 0>{};
-#elif defined(_WIN32)
-    return std::array{AV_HWDEVICE_TYPE_D3D11VA, AV_HWDEVICE_TYPE_DXVA2};
-#elif defined(__APPLE__)
-    return std::array{AV_HWDEVICE_TYPE_VIDEOTOOLBOX};
-#else
-    return std::array{AV_HWDEVICE_TYPE_VAAPI, AV_HWDEVICE_TYPE_CUDA};
-#endif
-}
-
-struct HardwareSelection {
-    AVPixelFormat format = AV_PIX_FMT_NONE;
-};
-
-AVPixelFormat choose_hardware_format(AVCodecContext* context, const AVPixelFormat* formats) {
-    const auto* selection = static_cast<HardwareSelection*>(context->opaque);
-    if (!selection) return formats[0];
-    for (const auto* current = formats; *current != AV_PIX_FMT_NONE; ++current) {
-        if (*current == selection->format) return *current;
-    }
-    return formats[0];
-}
-
 struct PresentationClock {
     std::chrono::steady_clock::time_point origin{};
     double media_origin = 0.0;
     bool origin_set = false;
     std::uint64_t observed_revision = 0;
+
+    void anchor(double seconds) noexcept {
+        origin = std::chrono::steady_clock::now();
+        media_origin = seconds;
+        origin_set = true;
+    }
+};
+
+struct PlaybackMetrics {
+    struct ScopedTimer {
+        ScopedTimer(bool active, std::atomic<std::uint64_t>& target) noexcept
+            : target_(active ? &target : nullptr),
+              started_(active ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
+        ~ScopedTimer() {
+            if (!target_) return;
+            target_->fetch_add(static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started_)
+                    .count()));
+        }
+
+        ScopedTimer(const ScopedTimer&) = delete;
+        ScopedTimer& operator=(const ScopedTimer&) = delete;
+
+    private:
+        std::atomic<std::uint64_t>* target_;
+        std::chrono::steady_clock::time_point started_;
+    };
+
+    void reset(bool collect = false) noexcept {
+        enabled = collect;
+        decoded_frames = 0;
+        cpu_converted_frames = 0;
+        gpu_prepared_frames = 0;
+        decode_ns = 0;
+        display_ns = 0;
+    }
+
+    [[nodiscard]] ScopedTimer time_decode() noexcept { return {enabled, decode_ns}; }
+    [[nodiscard]] ScopedTimer time_display() noexcept { return {enabled, display_ns}; }
+
+    [[nodiscard]] PlaybackStatistics snapshot() const noexcept {
+        return {decoded_frames.load(), cpu_converted_frames.load(), gpu_prepared_frames.load(),
+                static_cast<double>(decode_ns.load()) / 1000000.0, static_cast<double>(display_ns.load()) / 1000000.0};
+    }
+
+    bool enabled = false;
+    std::atomic<std::uint64_t> decoded_frames{0};
+    std::atomic<std::uint64_t> cpu_converted_frames{0};
+    std::atomic<std::uint64_t> gpu_prepared_frames{0};
+    std::atomic<std::uint64_t> decode_ns{0};
+    std::atomic<std::uint64_t> display_ns{0};
+};
+
+struct AudioSyncState {
+    void reset(double origin = 0.0) noexcept {
+        media_origin = origin;
+        anchored = false;
+        exhausted = false;
+    }
+
+    void reset_epoch(double origin) noexcept {
+        media_origin = origin;
+        anchored = false;
+    }
+
+    void anchor(double relative_seconds) noexcept {
+        if (anchored) return;
+        media_origin = std::max(media_origin, relative_seconds);
+        anchored = true;
+    }
+
+    [[nodiscard]] double clock_seconds(const AudioPipeline& audio) const noexcept {
+        return media_origin + audio.sink()->clock_seconds() * std::max(audio.applied_rate(), minimum_speed);
+    }
+
+    [[nodiscard]] static bool drained(const AudioPipeline& audio) noexcept {
+        return audio.sink()->clock_seconds() + audio_drain_slack_seconds >= audio.written_seconds();
+    }
+
+    [[nodiscard]] bool finished(const AudioPipeline& audio) const noexcept { return exhausted && drained(audio); }
+
+    double media_origin = 0.0;
+    bool anchored = false;
+    bool exhausted = false;
 };
 
 } // namespace
@@ -104,87 +155,43 @@ struct Player::Impl {
             return fail_open("browser inputs must be downloaded to the virtual filesystem first");
 #endif
         if (source.uri().empty()) return fail_open("source URI is empty");
-        {
-            std::lock_guard lock(error_mutex);
-            error_message.clear();
-        }
+        set_error({});
         loop = requested.loop;
         gpu_color_conversion = requested.gpu_color_conversion;
-        collect_statistics = requested.collect_statistics;
-        audio_clock_media_origin = 0.0;
-        audio_epoch_pending = true;
-        audio_epoch_anchored = false;
-        hardware_selection.format = AV_PIX_FMT_NONE;
+        metrics.reset(requested.collect_statistics);
+        audio_sync.reset();
         {
             std::lock_guard lock(open_mutex);
             open_thread = std::this_thread::get_id();
             open_active = true;
         }
         {
-            std::unique_lock lock(control_mutex);
+            std::lock_guard lock(control_mutex);
             stop_requested = false;
             state_value = State::Opening;
         }
 
-        format = avformat_alloc_context();
-        if (!format) return fail_open("cannot allocate input context");
-        format->interrupt_callback.callback = [](void* opaque) {
-            const auto* self = static_cast<Impl*>(opaque);
-            return self->stop_requested.load() ? 1 : 0;
+        const auto interrupt_cb = [](void* opaque) {
+            return static_cast<const Impl*>(opaque)->stop_requested.load() ? 1 : 0;
         };
-        format->interrupt_callback.opaque = this;
-        AVDictionary* dictionary = nullptr;
-        if (source.mode() == SourceMode::Rtsp) av_dict_set(&dictionary, "rtsp_transport", "tcp", 0);
+        std::string error;
         life.unlock();
-        int result = avformat_open_input(&format, source.uri().c_str(), nullptr, &dictionary);
-        av_dict_free(&dictionary);
+        const bool opened = session.open_input(source, interrupt_cb, this, error);
         life.lock();
         if (stop_requested) return fail_open("open cancelled");
-        if (result < 0) return fail_open("cannot open input: " + ffmpeg_error(result));
+        if (!opened) return fail_open(std::move(error));
 
         life.unlock();
-        result = avformat_find_stream_info(format, nullptr);
+        const bool probed = session.probe_streams(error);
         life.lock();
         if (stop_requested) return fail_open("open cancelled");
-        if (result < 0) return fail_open("cannot read stream information: " + ffmpeg_error(result));
+        if (!probed) return fail_open(std::move(error));
 
-        video_stream = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
-        if (video_stream < 0) return fail_open("input has no decodable video stream");
-        std::string decoder_error;
-        if (!open_decoder(video_stream, video_codec, true, decoder_error)) return fail_open(std::move(decoder_error));
-
-        if (requested.audio_sink) {
-            audio_stream = av_find_best_stream(format, AVMEDIA_TYPE_AUDIO, -1, video_stream, nullptr, 0);
-            if (audio_stream < 0 && audio_stream != AVERROR_STREAM_NOT_FOUND && requested.fail_on_audio_error)
-                return fail_open("cannot select audio stream: " + ffmpeg_error(audio_stream));
-            decoder_error.clear();
-            if (audio_stream >= 0 && !open_decoder(audio_stream, audio_codec, false, decoder_error)) {
-                if (requested.fail_on_audio_error) return fail_open(std::move(decoder_error));
-                avcodec_free_context(&audio_codec);
-                audio_stream = -1;
-            }
-            if (audio_codec &&
-                !audio.open(audio_codec, requested.audio_sink, volume_value, playback_rate_value.load())) {
-                if (requested.fail_on_audio_error) return fail_open("cannot open audio filter or output sink");
-                avcodec_free_context(&audio_codec);
-                audio_stream = -1;
-            }
-        }
+        if (!session.open_video(error)) return fail_open(std::move(error));
+        if (requested.audio_sink && !open_audio(requested)) return false;
         if (stop_requested) return fail_open("open cancelled");
 
-        read_timeline();
-        switch (source.mode()) {
-        case SourceMode::Rtsp:
-            live_value = true;
-            break;
-        case SourceMode::File:
-            live_value = false;
-            break;
-        case SourceMode::Url:
-            live_value = duration_value <= 0.0;
-            break;
-        }
-        seekable_value = !live_value && (format->pb == nullptr || (format->pb->seekable & AVIO_SEEKABLE_NORMAL) != 0);
+        session.configure_timeline(source.mode());
         {
             std::unique_lock lock(control_mutex);
             if (stop_requested) {
@@ -209,14 +216,21 @@ struct Player::Impl {
         return true;
     }
 
+    bool open_audio(const Options& requested) {
+        std::string error;
+        if (!session.open_audio(requested.fail_on_audio_error, error)) return fail_open(std::move(error));
+        if (session.audio_codec() &&
+            !audio.open(session.audio_codec(), requested.audio_sink, volume_value, playback_rate_value.load())) {
+            if (requested.fail_on_audio_error) return fail_open("cannot open audio filter or output sink");
+            session.close_audio();
+        }
+        return true;
+    }
+
     bool fail_open(std::string message) {
         set_error(std::move(message));
         release_media();
-        {
-            std::lock_guard lock(control_mutex);
-            state_value = State::Error;
-        }
-        condition.notify_all();
+        set_state(State::Error);
         finish_open();
         return false;
     }
@@ -227,93 +241,6 @@ struct Player::Impl {
             open_active = false;
         }
         open_finished.notify_all();
-    }
-
-    void read_timeline() {
-        start_time_value = 0.0;
-        if (format->start_time != AV_NOPTS_VALUE)
-            start_time_value = static_cast<double>(format->start_time) / AV_TIME_BASE;
-        else if (const AVStream* stream = format->streams[video_stream]; stream->start_time != AV_NOPTS_VALUE)
-            start_time_value = stream->start_time * av_q2d(stream->time_base);
-        if (format->duration != AV_NOPTS_VALUE)
-            duration_value = static_cast<double>(format->duration) / AV_TIME_BASE;
-        else
-            duration_value = 0.0;
-    }
-
-    bool open_decoder(int stream_index, AVCodecContext*& context, bool hardware, std::string& error) {
-        const AVCodecParameters* parameters = format->streams[stream_index]->codecpar;
-        const AVCodec* codec = avcodec_find_decoder(parameters->codec_id);
-        if (!codec) {
-            error = "decoder is unavailable";
-            return false;
-        }
-        context = avcodec_alloc_context3(codec);
-        if (!context) {
-            error = "cannot allocate decoder";
-            return false;
-        }
-        int result = avcodec_parameters_to_context(context, parameters);
-        if (result < 0) {
-            error = "cannot configure decoder: " + ffmpeg_error(result);
-            return false;
-        }
-
-        if (hardware) configure_hardware(codec, context);
-#if defined(__EMSCRIPTEN__)
-        context->thread_count = 1;
-        context->max_pixels = maximum_web_pixels;
-        if (static_cast<std::int64_t>(context->width) * context->height > maximum_web_pixels) {
-            error = "video exceeds the browser build's 2073600-pixel limit";
-            return false;
-        }
-#endif
-        result = avcodec_open2(context, codec, nullptr);
-        if (result < 0 && hardware && hardware_selection.format != AV_PIX_FMT_NONE) {
-            av_buffer_unref(&context->hw_device_ctx);
-            avcodec_free_context(&context);
-            hardware_selection.format = AV_PIX_FMT_NONE;
-            context = avcodec_alloc_context3(codec);
-            if (!context) {
-                error = "cannot allocate decoder";
-                return false;
-            }
-            result = avcodec_parameters_to_context(context, parameters);
-            if (result < 0) {
-                error = "cannot configure decoder: " + ffmpeg_error(result);
-                return false;
-            }
-            result = avcodec_open2(context, codec, nullptr);
-        }
-        if (result < 0) {
-            error = "cannot open decoder: " + ffmpeg_error(result);
-            return false;
-        }
-        return true;
-    }
-
-    void configure_hardware(const AVCodec* codec, AVCodecContext* context) {
-        hardware_selection.format = AV_PIX_FMT_NONE;
-        for (const auto type : hardware_candidates()) {
-            for (int i = 0;; ++i) {
-                const AVCodecHWConfig* config = avcodec_get_hw_config(codec, i);
-                if (!config) break;
-                if (config->device_type != type || !(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
-                    continue;
-                AVBufferRef* device = nullptr;
-                if (av_hwdevice_ctx_create(&device, type, nullptr, nullptr, 0) < 0) continue;
-                hardware_selection.format = config->pix_fmt;
-                context->opaque = &hardware_selection;
-                context->get_format = choose_hardware_format;
-                context->hw_device_ctx = av_buffer_ref(device);
-                av_buffer_unref(&device);
-                if (!context->hw_device_ctx) {
-                    hardware_selection.format = AV_PIX_FMT_NONE;
-                    continue;
-                }
-                return;
-            }
-        }
     }
 
     void close() {
@@ -342,17 +269,10 @@ struct Player::Impl {
         condition.notify_all();
         if (worker.joinable()) worker.join();
         release_media();
-        {
-            std::lock_guard lock(error_mutex);
-            error_message.clear();
-        }
-        position_value = duration_value = start_time_value = 0.0;
-        decoded_frames = cpu_converted_frames = gpu_prepared_frames = 0;
-        decode_ns = display_ns = 0;
-        audio_clock_media_origin = 0.0;
-        audio_epoch_pending = true;
-        audio_epoch_anchored = false;
-        seekable_value = live_value = false;
+        set_error({});
+        position_value = 0.0;
+        metrics.reset();
+        audio_sync.reset();
         playback_rate_value = 1.0;
         presentation_revision = 0;
         seek_request = -1.0;
@@ -360,30 +280,21 @@ struct Player::Impl {
         seek_ok = false;
         worker_running = false;
         discard_until = -1.0;
-        {
-            std::lock_guard lock(control_mutex);
-            state_value = State::Idle;
-        }
-        condition.notify_all();
+        set_state(State::Idle);
     }
 
     void release_media() {
         audio.close();
-        avcodec_free_context(&audio_codec);
-        avcodec_free_context(&video_codec);
-        avformat_close_input(&format);
+        session.close();
         {
             std::lock_guard lock(frame_mutex);
             latest = {};
         }
-        video_stream = audio_stream = -1;
         held_packets.release();
         prefetch_packet.reset();
         prefetch_frame.reset();
-        software_frame.reset();
         input_eof = false;
-        audio_exhausted = false;
-        hardware_selection.format = AV_PIX_FMT_NONE;
+        audio_sync.exhausted = false;
         display.reset();
     }
 
@@ -436,14 +347,14 @@ struct Player::Impl {
                     finish_input(decoded.get(), clock);
                     continue;
                 }
-                set_error("input read failed: " + ffmpeg_error(read_result));
+                set_error("input read failed: " + MediaSession::error_string(read_result));
                 set_state(State::Error);
                 continue;
             }
 
-            if (packet->stream_index == video_stream) {
+            if (packet->stream_index == session.video_stream()) {
                 if (send_video_packet(packet.get()) >= 0) receive_video(decoded.get(), clock);
-            } else if (audio_codec && packet->stream_index == audio_stream) {
+            } else if (session.audio_codec() && packet->stream_index == session.audio_stream()) {
                 decode_audio(packet.get(), decoded.get());
             }
             av_packet_unref(packet.get());
@@ -455,19 +366,17 @@ struct Player::Impl {
         finish_audio(decoded);
         if (state_value == State::Error) return;
         drain_video(decoded, clock);
-        if (audio.opened() && !live_value) {
+        if (audio.opened() && !session.live()) {
             // Do not pause or flush a device while its final PCM is still
             // queued. This also preserves the tail before a looping seek.
-            const double target = audio.written_seconds();
-            while (audio.sink()->clock_seconds() + audio_drain_slack_seconds < target) {
+            while (!AudioSyncState::drained(audio)) {
                 std::unique_lock lock(control_mutex);
                 if (stop_requested || seek_request >= 0.0) return;
                 condition.wait_for(lock, audio_drain_poll_interval);
             }
         }
-        if (stop_requested) return;
-        if (seek_pending()) return;
-        if (loop && seekable_value) {
+        if (stop_requested || seek_pending()) return;
+        if (loop && session.seekable()) {
             apply_seek(0.0, clock, false);
             return;
         }
@@ -478,7 +387,7 @@ struct Player::Impl {
     int read_next_packet(AVPacket* packet) {
         if (held_packets.pop(packet)) return 0;
         if (input_eof) return AVERROR_EOF;
-        const int result = av_read_frame(format, packet);
+        const int result = session.read_frame(packet);
         if (result == AVERROR_EOF) input_eof = true;
         return result;
     }
@@ -486,7 +395,7 @@ struct Player::Impl {
     // Separate reusable scratch storage is required: audio is decoded while
     // a video frame is still waiting for its presentation deadline.
     bool pump_audio() {
-        if (held_packets.full() || input_eof || stop_requested || !audio_codec) return false;
+        if (held_packets.full() || input_eof || stop_requested || !session.audio_codec()) return false;
         if (!prefetch_packet) prefetch_packet = make_av_packet();
         if (!prefetch_frame) prefetch_frame = make_av_frame();
         if (!prefetch_packet || !prefetch_frame) {
@@ -498,21 +407,21 @@ struct Player::Impl {
         auto* decoded = prefetch_frame.get();
         bool wrote = false;
         while (!held_packets.full() && !stop_requested && !input_eof) {
-            const int result = av_read_frame(format, packet);
+            const int result = session.read_frame(packet);
             if (result == AVERROR_EOF) {
                 input_eof = true;
                 finish_audio(decoded);
                 break;
             }
             if (result < 0) break;
-            if (packet->stream_index == audio_stream) {
+            if (packet->stream_index == session.audio_stream()) {
                 decode_audio(packet, decoded);
                 wrote = true;
                 break;
             }
             // Streams which the player does not consume need not occupy the
             // bounded video queue (subtitles/attachments/alternate tracks).
-            if (packet->stream_index == video_stream && !held_packets.push(packet)) {
+            if (packet->stream_index == session.video_stream() && !held_packets.push(packet)) {
                 set_error("cannot buffer video packet");
                 set_state(State::Error);
                 break;
@@ -537,27 +446,18 @@ struct Player::Impl {
     }
 
     bool apply_seek(double relative, PresentationClock& clock, bool notify_waiter) {
-        const double absolute = start_time_value + relative;
-        const auto timestamp = static_cast<std::int64_t>(std::llround(absolute * AV_TIME_BASE));
-        bool ok = format && av_seek_frame(format, -1, timestamp, AVSEEK_FLAG_BACKWARD) >= 0;
-        if (ok) {
-            if (video_codec) avcodec_flush_buffers(video_codec);
-            if (audio_codec) avcodec_flush_buffers(audio_codec);
-            if (audio.opened() && !audio.reset_tempo(playback_rate_value.load())) {
-                set_error("cannot reset audio tempo filter after seek");
-                set_state(State::Error);
-                ok = false;
-            }
+        bool ok = session.seek(relative);
+        if (ok && audio.opened() && !audio.reset_tempo(playback_rate_value.load())) {
+            set_error("cannot reset audio tempo filter after seek");
+            set_state(State::Error);
+            ok = false;
         }
         if (ok) {
             held_packets.clear();
             input_eof = false;
-            audio_exhausted = false;
             position_value = relative;
-            audio_clock_media_origin = relative;
-            audio_epoch_pending = true;
-            audio_epoch_anchored = false;
-            discard_until = absolute;
+            audio_sync.reset(relative);
+            discard_until = session.start_time() + relative;
             clock.origin_set = false;
             std::lock_guard frame_lock(frame_mutex);
             latest = {};
@@ -574,27 +474,19 @@ struct Player::Impl {
     }
 
     int send_video_packet(const AVPacket* packet) {
-        const auto started =
-            collect_statistics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        const int result = avcodec_send_packet(video_codec, packet);
-        if (collect_statistics)
-            decode_ns.fetch_add(static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started)
-                    .count()));
-        return result;
+        const auto timer = metrics.time_decode();
+        return avcodec_send_packet(session.video_codec(), packet);
     }
 
     void receive_video(AVFrame* decoded, PresentationClock& clock) {
         for (;;) {
-            const auto started =
-                collect_statistics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-            const int result = avcodec_receive_frame(video_codec, decoded);
-            if (collect_statistics)
-                decode_ns.fetch_add(static_cast<std::uint64_t>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started)
-                        .count()));
+            int result = 0;
+            {
+                const auto timer = metrics.time_decode();
+                result = avcodec_receive_frame(session.video_codec(), decoded);
+            }
             if (result < 0) break;
-            if (collect_statistics) ++decoded_frames;
+            if (metrics.enabled) ++metrics.decoded_frames;
             const bool keep_going = present_video_frame(decoded, clock);
             av_frame_unref(decoded);
             if (!keep_going) break;
@@ -602,13 +494,13 @@ struct Player::Impl {
     }
 
     void drain_video(AVFrame* decoded, PresentationClock& clock) {
-        if (!video_codec || send_video_packet(nullptr) < 0) return;
+        if (!session.video_codec() || send_video_packet(nullptr) < 0) return;
         receive_video(decoded, clock);
     }
 
     void drain_audio(AVFrame* decoded) {
-        if (!audio_codec || avcodec_send_packet(audio_codec, nullptr) < 0) return;
-        while (avcodec_receive_frame(audio_codec, decoded) >= 0) {
+        if (!session.audio_codec() || avcodec_send_packet(session.audio_codec(), nullptr) < 0) return;
+        while (avcodec_receive_frame(session.audio_codec(), decoded) >= 0) {
             if (!stop_requested) emit_audio_frame(decoded);
             av_frame_unref(decoded);
             if (state_value == State::Error) return;
@@ -616,36 +508,34 @@ struct Player::Impl {
     }
 
     void finish_audio(AVFrame* decoded) {
-        if (audio_exhausted || !audio_codec) return;
+        if (audio_sync.exhausted || !session.audio_codec()) return;
         drain_audio(decoded);
         if (audio.opened() && !audio.drain()) {
             set_error("cannot drain audio at end of input");
             set_state(State::Error);
         }
-        audio_exhausted = true;
+        audio_sync.exhausted = true;
     }
 
     bool present_video_frame(AVFrame* decoded, PresentationClock& clock) {
         const bool has_pts = decoded->best_effort_timestamp != AV_NOPTS_VALUE;
-        const double seconds = has_pts ? frame_seconds(decoded, format->streams[video_stream]) : 0.0;
+        const double seconds = has_pts ? session.frame_seconds(decoded, session.video_stream()) : 0.0;
         if (has_pts && discard_until >= 0.0 && seconds + discard_slack_seconds < discard_until) return !stop_requested;
-        if (!live_value && has_pts) {
+        if (!session.live() && has_pts) {
             if (!wait_until_due(clock, seconds)) return false;
         } else if (stop_requested) {
             return false;
         }
         publish_frame(decoded);
-        if (has_pts) position_value = relative_media_seconds(seconds);
+        if (has_pts) position_value = session.relative_seconds(seconds);
         return !stop_requested;
     }
 
     bool wait_until_due(PresentationClock& clock, double seconds) {
         std::unique_lock lock(control_mutex);
         if (stop_requested || seek_request >= 0.0) return false;
-        const bool master_audio =
-            audio.opened() && !live_value &&
-            !(audio_exhausted && audio.sink()->clock_seconds() + audio_drain_slack_seconds >= audio.written_seconds());
-        const double relative = relative_media_seconds(seconds);
+        const bool master_audio = audio.opened() && !session.live() && !audio_sync.finished(audio);
+        const double relative = session.relative_seconds(seconds);
         const auto blocked = [this] {
             return stop_requested.load() || state_value.load() != State::Playing || seek_request >= 0.0;
         };
@@ -660,11 +550,7 @@ struct Player::Impl {
                 if (stop_requested || seek_request >= 0.0) return false;
                 if (state_value != State::Playing || presentation_revision.load() != revision) continue;
             }
-            if (!clock.origin_set) {
-                clock.origin = std::chrono::steady_clock::now();
-                clock.media_origin = seconds;
-                clock.origin_set = true;
-            }
+            if (!clock.origin_set) clock.anchor(seconds);
             const double rate = std::max(playback_rate_value.load(), minimum_speed);
             if (master_audio) {
                 while (!blocked() && presentation_revision.load() == revision) {
@@ -673,11 +559,8 @@ struct Player::Impl {
                     lock.lock();
                     if (!rate_ok) return false;
                     if (blocked() || presentation_revision.load() != revision) break;
-                    const double played = audio_clock_media_origin +
-                                          audio.sink()->clock_seconds() * std::max(audio.applied_rate(), minimum_speed);
-                    if (played + audio_sync_lead_seconds >= relative) break;
-                    if (audio_exhausted &&
-                        audio.sink()->clock_seconds() + audio_drain_slack_seconds >= audio.written_seconds()) {
+                    if (audio_sync.clock_seconds(audio) + audio_sync_lead_seconds >= relative) break;
+                    if (audio_sync.finished(audio)) {
                         // Audio can end before the video or a tempo filter can
                         // emit fewer samples than the remaining video spans.
                         break;
@@ -700,17 +583,15 @@ struct Player::Impl {
             const auto due =
                 clock.origin + std::chrono::duration_cast<std::chrono::steady_clock::duration>(paced_delay);
             const bool catch_up =
-                master_audio && relative + maximum_video_lag_seconds <
-                                    audio_clock_media_origin + audio.sink()->clock_seconds() * audio.applied_rate();
+                master_audio && relative + maximum_video_lag_seconds < audio_sync.clock_seconds(audio);
             if (catch_up || (master_audio && std::chrono::steady_clock::now() > due + video_reanchor_lag)) {
-                clock.origin = std::chrono::steady_clock::now();
-                clock.media_origin = seconds;
+                clock.anchor(seconds);
             } else if (master_audio) {
                 while (!blocked() && presentation_revision.load() == revision &&
                        std::chrono::steady_clock::now() < due) {
                     // Waiting for video must not starve the same thread's
                     // audio producer. Maintain a short, bounded PCM lead.
-                    if (!audio_exhausted &&
+                    if (!audio_sync.exhausted &&
                         audio.written_seconds() - audio.sink()->clock_seconds() < audio_prefetch_lead_seconds) {
                         lock.unlock();
                         const bool wrote_audio = pump_audio();
@@ -734,9 +615,7 @@ struct Player::Impl {
                 });
                 if (stop_requested || seek_request >= 0.0) return false;
                 clock.observed_revision = presentation_revision.load();
-                clock.origin = std::chrono::steady_clock::now();
-                clock.media_origin = seconds;
-                clock.origin_set = true;
+                clock.anchor(seconds);
                 continue;
             }
             return true;
@@ -745,60 +624,37 @@ struct Player::Impl {
     }
 
     void publish_frame(AVFrame* decoded) {
-        const auto started =
-            collect_statistics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        AVFrame* source = decoded;
-        const auto pixel_format = static_cast<AVPixelFormat>(decoded->format);
-        const AVPixFmtDescriptor* descriptor = av_pix_fmt_desc_get(pixel_format);
-        if (descriptor && (descriptor->flags & AV_PIX_FMT_FLAG_HWACCEL) != 0) {
-            if (!software_frame) software_frame = make_av_frame();
-            if (!software_frame) return;
-            av_frame_unref(software_frame.get());
-            if (av_hwframe_transfer_data(software_frame.get(), decoded, 0) < 0 ||
-                av_frame_copy_props(software_frame.get(), decoded) < 0)
-                return;
-            source = software_frame.get();
-        }
-        DisplayGeometry geometry;
-        AVFrame* display =
-            this->display.convert(source, format->streams[video_stream], gpu_color_conversion, &geometry);
-        if (source != decoded) av_frame_unref(software_frame.get());
+        DisplayFrame converted;
+        {
+            const auto timer = metrics.time_display();
+            AVFrame* source = session.transfer_if_hardware(decoded);
+            if (!source) return;
+            converted = display.convert(source, session.video_av_stream(), gpu_color_conversion);
+            if (source != decoded) session.release_software_frame();
 #if defined(__EMSCRIPTEN__)
-        if (!display) {
-            set_error("cannot convert video within the browser display limits");
-            set_state(State::Error);
-        }
+            if (!converted.frame) {
+                set_error("cannot convert video within the browser display limits");
+                set_state(State::Error);
+            }
 #endif
-        if (!display) return;
-        if (collect_statistics) {
-            display_ns.fetch_add(static_cast<std::uint64_t>(
-                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started)
-                    .count()));
-            if (display->format == AV_PIX_FMT_RGBA)
-                ++cpu_converted_frames;
+            if (!converted.frame) return;
+        }
+        if (metrics.enabled) {
+            if (converted.frame->format == AV_PIX_FMT_RGBA)
+                ++metrics.cpu_converted_frames;
             else
-                ++gpu_prepared_frames;
+                ++metrics.gpu_prepared_frames;
         }
         Frame next;
-        next.impl_ = std::make_shared<Frame::Impl>(display, decoded->best_effort_timestamp, geometry);
+        next.impl_ = std::make_shared<Frame::Impl>(std::move(converted.frame), decoded->best_effort_timestamp,
+                                                   converted.geometry);
         std::lock_guard lock(frame_mutex);
         latest = std::move(next);
     }
 
-    static double frame_seconds(const AVFrame* frame, const AVStream* stream) {
-        if (frame->best_effort_timestamp == AV_NOPTS_VALUE) return 0.0;
-        return frame->best_effort_timestamp * av_q2d(stream->time_base);
-    }
-
-    double relative_media_seconds(double absolute) const {
-        const double relative = absolute - start_time_value;
-        if (relative < 0.0 && relative > -0.05) return 0.0;
-        return std::max(0.0, relative);
-    }
-
     void decode_audio(AVPacket* packet, AVFrame* decoded) {
-        if (avcodec_send_packet(audio_codec, packet) < 0) return;
-        while (avcodec_receive_frame(audio_codec, decoded) >= 0) {
+        if (avcodec_send_packet(session.audio_codec(), packet) < 0) return;
+        while (avcodec_receive_frame(session.audio_codec(), decoded) >= 0) {
             emit_audio_frame(decoded);
             av_frame_unref(decoded);
             if (state_value == State::Error) return;
@@ -806,12 +662,10 @@ struct Player::Impl {
     }
 
     void emit_audio_frame(AVFrame* decoded) {
-        if (discard_audio(decoded)) return;
-        if (!synchronize_audio_rate()) return;
-        if (decoded->best_effort_timestamp != AV_NOPTS_VALUE && audio_stream >= 0) {
-            const double seconds = frame_seconds(decoded, format->streams[audio_stream]);
-            const double relative = relative_media_seconds(seconds);
-            anchor_audio_epoch(relative);
+        if (discard_audio(decoded) || !synchronize_audio_rate()) return;
+        if (decoded->best_effort_timestamp != AV_NOPTS_VALUE && session.audio_stream() >= 0) {
+            const double relative = session.relative_seconds(session.frame_seconds(decoded, session.audio_stream()));
+            audio_sync.anchor(relative);
             if (!wait_for_audio_lead(relative, presentation_revision.load())) return;
         }
         if (!audio.consume(decoded)) {
@@ -821,7 +675,7 @@ struct Player::Impl {
     }
 
     bool wait_for_audio_lead(double relative, std::uint64_t synced_revision) {
-        if (!audio.opened() || live_value) return true;
+        if (!audio.opened() || session.live()) return true;
         std::unique_lock lock(control_mutex);
         const auto blocked = [this] {
             return stop_requested.load() || seek_request >= 0.0;
@@ -835,48 +689,36 @@ struct Player::Impl {
                 const auto requested_revision = presentation_revision.load();
                 lock.unlock();
                 if (!synchronize_audio_rate()) return false;
-                anchor_audio_epoch(relative);
+                audio_sync.anchor(relative);
                 lock.lock();
                 if (blocked()) break;
                 synced_revision = requested_revision;
                 continue;
             }
-            if (state_value != State::Playing) continue;
-            if (audio_epoch_pending && !audio.wrote_samples()) return true;
-            const double played = audio_clock_media_origin +
-                                  audio.sink()->clock_seconds() * std::max(audio.applied_rate(), minimum_speed);
-            if (relative <= played + maximum_audio_lead_seconds) return true;
+            if (!audio.wrote_samples()) return true;
+            if (relative <= audio_sync.clock_seconds(audio) + maximum_audio_lead_seconds) return true;
             condition.wait_for(lock, audio_lead_poll_interval, blocked);
         }
         return !stop_requested && seek_request < 0.0;
     }
 
-    void anchor_audio_epoch(double relative_seconds) {
-        if (!audio_epoch_pending || audio_epoch_anchored) return;
-        audio_clock_media_origin = std::max(audio_clock_media_origin, relative_seconds);
-        audio_epoch_anchored = true;
-    }
-
     bool discard_audio(const AVFrame* frame) const {
-        if (discard_until < 0.0 || audio_stream < 0 || frame->best_effort_timestamp == AV_NOPTS_VALUE) return false;
-        const double seconds = frame->best_effort_timestamp * av_q2d(format->streams[audio_stream]->time_base);
-        return seconds + discard_slack_seconds < discard_until;
+        if (discard_until < 0.0 || session.audio_stream() < 0 || frame->best_effort_timestamp == AV_NOPTS_VALUE)
+            return false;
+        return session.frame_seconds(frame, session.audio_stream()) + discard_slack_seconds < discard_until;
     }
 
     bool synchronize_audio_rate() {
         const double requested_rate = playback_rate_value.load();
         if (audio.opened() && requested_rate != audio.applied_rate()) {
             // Preserve the media clock using the rate that was active before the flush.
-            const double played = audio_clock_media_origin +
-                                  audio.sink()->clock_seconds() * std::max(audio.applied_rate(), minimum_speed);
+            const double played = audio_sync.clock_seconds(audio);
             if (!audio.reset_tempo(requested_rate)) {
                 set_error("cannot configure audio tempo filter");
                 set_state(State::Error);
                 return false;
             }
-            audio_clock_media_origin = std::max(audio_clock_media_origin, played);
-            audio_epoch_pending = true;
-            audio_epoch_anchored = false;
+            audio_sync.reset_epoch(std::max(audio_sync.media_origin, played));
         }
         return true;
     }
@@ -889,27 +731,32 @@ struct Player::Impl {
         condition.notify_all();
     }
 
+    template <typename Predicate>
+    void transition_playback(Predicate allowed, State next_state, bool bump_revision, bool pause_audio) {
+        bool toggle_audio = false;
+        {
+            std::lock_guard lock(control_mutex);
+            if (!allowed(state_value.load())) return;
+            if (bump_revision) ++presentation_revision;
+            state_value = next_state;
+            toggle_audio = audio.opened();
+        }
+        condition.notify_all();
+        if (toggle_audio) audio.sink()->pause(pause_audio);
+    }
+
     void set_error(std::string message) {
         std::lock_guard lock(error_mutex);
         error_message = std::move(message);
     }
 
-    AVFormatContext* format = nullptr;
-    AVCodecContext* video_codec = nullptr;
-    AVCodecContext* audio_codec = nullptr;
-    int video_stream = -1;
-    int audio_stream = -1;
-    HardwareSelection hardware_selection;
+    MediaSession session;
     AudioPipeline audio;
     DisplayConverter display;
+    PlaybackMetrics metrics;
+    AudioSyncState audio_sync;
     bool loop = false;
     bool gpu_color_conversion = false;
-    bool collect_statistics = false;
-    std::atomic<std::uint64_t> decoded_frames{0};
-    std::atomic<std::uint64_t> cpu_converted_frames{0};
-    std::atomic<std::uint64_t> gpu_prepared_frames{0};
-    std::atomic<std::uint64_t> decode_ns{0};
-    std::atomic<std::uint64_t> display_ns{0};
     std::thread worker;
     std::condition_variable condition;
     std::mutex lifecycle_mutex;
@@ -925,10 +772,6 @@ struct Player::Impl {
     std::atomic<State> state_value{State::Idle};
     std::atomic<bool> stop_requested{false};
     std::atomic<double> position_value{0.0};
-    double duration_value = 0.0;
-    double start_time_value = 0.0;
-    bool seekable_value = false;
-    bool live_value = false;
     std::atomic<float> volume_value{1.0F};
     std::atomic<double> playback_rate_value{1.0};
     std::atomic<std::uint64_t> presentation_revision{0};
@@ -937,15 +780,10 @@ struct Player::Impl {
     bool seek_ok = false;
     bool worker_running = false;
     double discard_until = -1.0;
-    double audio_clock_media_origin = 0.0;
-    bool audio_epoch_pending = true;
-    bool audio_epoch_anchored = false;
     PacketQueue held_packets;
     AvPacketPtr prefetch_packet;
     AvFramePtr prefetch_frame;
-    AvFramePtr software_frame;
     bool input_eof = false;
-    bool audio_exhausted = false;
 };
 
 Player::Player() : impl_(std::make_unique<Impl>()) {}
@@ -955,53 +793,29 @@ Player& Player::operator=(Player&&) noexcept = default;
 bool Player::open(const Source& source, const Options& options) { return impl_->open(source, options); }
 void Player::close() { impl_->close(); }
 void Player::play() {
-    if (impl_->state_value == State::Ended && impl_->seekable_value) seek(0.0);
-    bool resume_audio = false;
-    {
-        std::lock_guard lock(impl_->control_mutex);
-        const auto state = impl_->state_value.load();
-        if (state != State::Paused && state != State::Ended) return;
-        ++impl_->presentation_revision;
-        impl_->state_value = State::Playing;
-        resume_audio = impl_->audio.opened();
-    }
-    impl_->condition.notify_all();
-    if (resume_audio) impl_->audio.sink()->pause(false);
+    if (impl_->state_value == State::Ended && impl_->session.seekable()) seek(0.0);
+    impl_->transition_playback([](State s) { return s == State::Paused || s == State::Ended; }, State::Playing, true,
+                               false);
 }
 void Player::pause() {
-    bool pause_audio = false;
-    {
-        std::lock_guard lock(impl_->control_mutex);
-        if (impl_->state_value != State::Playing) return;
-        impl_->state_value = State::Paused;
-        pause_audio = impl_->audio.opened();
-    }
-    impl_->condition.notify_all();
-    if (pause_audio) impl_->audio.sink()->pause(true);
+    impl_->transition_playback([](State s) { return s == State::Playing; }, State::Paused, false, true);
 }
 void Player::stop() {
-    const auto current = impl_->state_value.load();
-    if (current == State::Idle || current == State::Opening || current == State::Error) return;
-    if (impl_->seekable_value) seek(0.0);
-    bool pause_audio = false;
-    {
-        std::lock_guard lock(impl_->control_mutex);
-        const auto state = impl_->state_value.load();
-        if (state == State::Idle || state == State::Opening || state == State::Error) return;
-        impl_->state_value = State::Paused;
-        pause_audio = impl_->audio.opened();
-    }
-    impl_->condition.notify_all();
-    if (pause_audio) impl_->audio.sink()->pause(true);
+    const auto is_active = [](State s) {
+        return s != State::Idle && s != State::Opening && s != State::Error;
+    };
+    if (!is_active(impl_->state_value.load())) return;
+    if (impl_->session.seekable()) seek(0.0);
+    impl_->transition_playback(is_active, State::Paused, false, true);
 }
 bool Player::seek(double seconds) {
     if (!std::isfinite(seconds)) return false;
     std::unique_lock lock(impl_->control_mutex);
     const auto state = impl_->state_value.load();
-    if (!impl_->seekable_value || !impl_->worker_running || state == State::Idle || state == State::Opening ||
+    if (!impl_->session.seekable() || !impl_->worker_running || state == State::Idle || state == State::Opening ||
         state == State::Error)
         return false;
-    impl_->seek_request = std::clamp(seconds, 0.0, std::max(0.0, impl_->duration_value));
+    impl_->seek_request = std::clamp(seconds, 0.0, std::max(0.0, impl_->session.duration()));
     impl_->seek_completed = false;
     impl_->seek_ok = false;
     impl_->condition.notify_all();
@@ -1020,10 +834,10 @@ bool Player::set_speed(double speed) {
 }
 State Player::state() const noexcept { return impl_->state_value; }
 double Player::position() const noexcept { return impl_->position_value; }
-double Player::duration() const noexcept { return impl_->duration_value; }
-bool Player::seekable() const noexcept { return impl_->seekable_value; }
-bool Player::live() const noexcept { return impl_->live_value; }
-bool Player::can_set_speed() const noexcept { return impl_->seekable_value && !impl_->live_value; }
+double Player::duration() const noexcept { return impl_->session.duration(); }
+bool Player::seekable() const noexcept { return impl_->session.seekable(); }
+bool Player::live() const noexcept { return impl_->session.live(); }
+bool Player::can_set_speed() const noexcept { return impl_->session.seekable() && !impl_->session.live(); }
 double Player::speed() const noexcept { return impl_->playback_rate_value.load(); }
 Frame Player::frame() const {
     std::lock_guard lock(impl_->frame_mutex);
@@ -1034,16 +848,11 @@ void Player::set_volume(float volume) {
     impl_->audio.set_volume(impl_->volume_value);
 }
 float Player::volume() const noexcept { return impl_->volume_value.load(); }
-bool Player::audio_enabled() const noexcept { return impl_->audio_codec != nullptr; }
+bool Player::audio_enabled() const noexcept { return impl_->session.audio_codec() != nullptr; }
 std::string Player::error() const {
     std::lock_guard lock(impl_->error_mutex);
     return impl_->error_message;
 }
-
-PlaybackStatistics Player::statistics() const noexcept {
-    return {impl_->decoded_frames.load(), impl_->cpu_converted_frames.load(), impl_->gpu_prepared_frames.load(),
-            static_cast<double>(impl_->decode_ns.load()) / 1000000.0,
-            static_cast<double>(impl_->display_ns.load()) / 1000000.0};
-}
+PlaybackStatistics Player::statistics() const noexcept { return impl_->metrics.snapshot(); }
 
 } // namespace imvideo

@@ -1,9 +1,8 @@
 #include "renderer_yuv.hpp"
 
-#include "gl_upload_state.hpp"
-
 #include <cstdio>
 #include <emscripten/html5_webgl.h>
+#include <iterator>
 
 namespace imvideo {
 namespace {
@@ -11,13 +10,14 @@ namespace {
 // This conversion is also usable by hosts with their own shaders, FBOs,
 // scissor rectangles and blend state. It must leave that state untouched.
 struct SavedState {
+    static constexpr GLenum capabilities[] = {GL_BLEND,     GL_DEPTH_TEST,         GL_STENCIL_TEST, GL_SCISSOR_TEST,
+                                              GL_CULL_FACE, GL_RASTERIZER_DISCARD, GL_DITHER};
+
     GLint program = 0, vao = 0, framebuffer = 0, active_texture = 0;
     GLint textures[3]{}, samplers[3]{}, viewport[4]{};
     PixelUnpackState unpack{load_bind_buffer()};
     GLboolean color_mask[4]{};
-    const GLenum capabilities[7] = {GL_BLEND,     GL_DEPTH_TEST,         GL_STENCIL_TEST, GL_SCISSOR_TEST,
-                                    GL_CULL_FACE, GL_RASTERIZER_DISCARD, GL_DITHER};
-    GLboolean enabled[7]{};
+    GLboolean enabled[std::size(capabilities)]{};
 
     SavedState() {
         glGetIntegerv(GL_CURRENT_PROGRAM, &program);
@@ -32,7 +32,7 @@ struct SavedState {
             glGetIntegerv(GL_SAMPLER_BINDING, &samplers[unit]);
             glBindSampler(unit, 0);
         }
-        for (int index = 0; index < 7; ++index) {
+        for (std::size_t index = 0; index < std::size(capabilities); ++index) {
             enabled[index] = glIsEnabled(capabilities[index]);
             if (enabled[index]) glDisable(capabilities[index]);
         }
@@ -45,7 +45,7 @@ struct SavedState {
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(framebuffer));
         glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
         glColorMask(color_mask[0], color_mask[1], color_mask[2], color_mask[3]);
-        for (int index = 0; index < 7; ++index) {
+        for (std::size_t index = 0; index < std::size(capabilities); ++index) {
             if (enabled[index]) glEnable(capabilities[index]);
         }
         for (int unit = 0; unit < 3; ++unit) {
@@ -71,21 +71,19 @@ GLuint compile(GLenum type, const char* source) {
     return 0;
 }
 
-void parameters(GLint filter) {
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-}
-
 } // namespace
 
 YuvRenderer::~YuvRenderer() {
     if (emscripten_is_webgl_context_lost(emscripten_webgl_get_current_context())) return;
+    release_resources();
+}
+
+void YuvRenderer::release_resources() noexcept {
     if (program_) glDeleteProgram(program_);
     if (vao_) glDeleteVertexArrays(1, &vao_);
     if (framebuffer_) glDeleteFramebuffers(1, &framebuffer_);
     glDeleteTextures(3, planes_);
+    invalidate();
 }
 
 void YuvRenderer::invalidate() noexcept {
@@ -157,15 +155,11 @@ bool YuvRenderer::initialize() {
         for (int plane = 0; plane < 3; ++plane) {
             glActiveTexture(GL_TEXTURE0 + plane);
             glBindTexture(GL_TEXTURE_2D, planes_[plane]);
-            parameters(plane == 0 ? GL_LINEAR : GL_NEAREST);
+            set_texture_parameters(plane == 0 ? GL_LINEAR : GL_NEAREST);
         }
         return true;
     }
-    glDeleteProgram(program_);
-    glDeleteVertexArrays(1, &vao_);
-    glDeleteFramebuffers(1, &framebuffer_);
-    glDeleteTextures(3, planes_);
-    invalidate();
+    release_resources();
     return false;
 }
 
@@ -186,13 +180,14 @@ bool YuvRenderer::update(const AVFrame* frame, const DisplayGeometry& geometry, 
     SavedState state;
     if (!initialize()) return false;
     glActiveTexture(GL_TEXTURE0);
-    if (texture == 0) {
+    const bool create_target = texture == 0;
+    if (create_target) {
         glGenTextures(1, &texture);
+        if (texture == 0) return false;
         allocate_target = true;
-        glBindTexture(GL_TEXTURE_2D, texture);
-        parameters(GL_LINEAR);
-    } else
-        glBindTexture(GL_TEXTURE_2D, texture);
+    }
+    glBindTexture(GL_TEXTURE_2D, texture);
+    if (create_target) set_texture_parameters(GL_LINEAR);
     if (allocate_target) {
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, geometry.width, geometry.height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
@@ -217,26 +212,26 @@ bool YuvRenderer::update(const AVFrame* frame, const DisplayGeometry& geometry, 
         } else
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RED, GL_UNSIGNED_BYTE, frame->data[plane]);
     }
+    glUseProgram(program_);
     const bool full_range = frame->color_range == AVCOL_RANGE_JPEG || frame->format == AV_PIX_FMT_YUVJ420P;
     const bool bt709 =
         frame->colorspace == AVCOL_SPC_BT709 || (frame->colorspace == AVCOL_SPC_UNSPECIFIED && frame->height > 576);
-    const float kr = bt709 ? 0.2126F : 0.299F;
-    const float kb = bt709 ? 0.0722F : 0.114F;
-    const float kg = 1.0F - kr - kb;
-    const float y_scale = full_range ? 1.0F : 255.0F / 219.0F;
-    const float c_scale = full_range ? 1.0F : 255.0F / 224.0F;
-    const float matrix[] = {y_scale,
-                            y_scale,
-                            y_scale,
-                            0.0F,
-                            -2.0F * kb * (1.0F - kb) / kg * c_scale,
-                            2.0F * (1.0F - kb) * c_scale,
-                            2.0F * (1.0F - kr) * c_scale,
-                            -2.0F * kr * (1.0F - kr) / kg * c_scale,
-                            0.0F};
-    glUseProgram(program_);
     const int color_key = (full_range ? 1 : 0) | (bt709 ? 2 : 0);
     if (color_key != color_key_) {
+        const float kr = bt709 ? 0.2126F : 0.299F;
+        const float kb = bt709 ? 0.0722F : 0.114F;
+        const float kg = 1.0F - kr - kb;
+        const float y_scale = full_range ? 1.0F : 255.0F / 219.0F;
+        const float c_scale = full_range ? 1.0F : 255.0F / 224.0F;
+        const float matrix[] = {y_scale,
+                                y_scale,
+                                y_scale,
+                                0.0F,
+                                -2.0F * kb * (1.0F - kb) / kg * c_scale,
+                                2.0F * (1.0F - kb) * c_scale,
+                                2.0F * (1.0F - kr) * c_scale,
+                                -2.0F * kr * (1.0F - kr) / kg * c_scale,
+                                0.0F};
         glUniformMatrix3fv(matrix_location_, 1, GL_FALSE, matrix);
         glUniform3f(offset_location_, full_range ? 0.0F : -16.0F / 255.0F, -128.0F / 255.0F, -128.0F / 255.0F);
         color_key_ = color_key;

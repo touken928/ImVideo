@@ -15,8 +15,9 @@ endif()
 
 add_library(imvideo
     src/audio_pipeline.cpp
-    src/display_frame.cpp
+    src/display_converter.cpp
     src/frame.cpp
+    src/media_session.cpp
     src/player.cpp
     src/renderer.cpp
     src/source.cpp

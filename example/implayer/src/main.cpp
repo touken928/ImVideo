@@ -171,14 +171,57 @@ void update_window_chrome(GLFWwindow* window, WindowChromeState& state) {
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) state.dragging = false;
     if (!state.dragging) return;
 
-    int window_x = 0;
-    int window_y = 0;
-    double cursor_x = 0.0;
-    double cursor_y = 0.0;
-    glfwGetWindowPos(window, &window_x, &window_y);
-    glfwGetCursorPos(window, &cursor_x, &cursor_y);
-    glfwSetWindowPos(window, window_x + static_cast<int>(std::lround(cursor_x)) - state.cursor_offset_x,
-                     window_y + static_cast<int>(std::lround(cursor_y)) - state.cursor_offset_y);
+    int screen_x = 0;
+    int screen_y = 0;
+    get_screen_cursor_position(window, screen_x, screen_y);
+    glfwSetWindowPos(window, screen_x - state.cursor_offset_x, screen_y - state.cursor_offset_y);
+}
+
+void draw_controls(imvideo::Player& player, bool& seeking, float& seek_position) {
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {6.0F, 4.0F});
+    const bool playing = player.state() == imvideo::State::Playing;
+    if (ImGui::Button(playing ? "Pause" : "Play", {54.0F, 0.0F})) playing ? player.pause() : player.play();
+
+    ImGui::SameLine();
+    static constexpr double rates[] = {0.5, 1.0, 1.5, 2.0};
+    static constexpr const char* labels[] = {"0.5x", "1.0x", "1.5x", "2.0x"};
+    int selected = 0;
+    const double current_rate = player.speed();
+    for (int index = 1; index < 4; ++index)
+        if (std::abs(rates[index] - current_rate) < std::abs(rates[selected] - current_rate)) selected = index;
+    const bool rate_supported = player.can_set_speed();
+    ImGui::BeginDisabled(!rate_supported);
+    ImGui::SetNextItemWidth(64.0F);
+    if (ImGui::Combo("##speed", &selected, labels, 4)) player.set_speed(rates[selected]);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip(rate_supported ? "Playback speed"
+                                         : "Playback speed is unavailable for live or non-seekable input");
+    }
+
+    ImGui::SameLine();
+    float volume_percent = player.volume() * 100.0F;
+    ImGui::SetNextItemWidth(96.0F);
+    if (ImGui::SliderFloat("##volume", &volume_percent, 0.0F, 100.0F, "Vol %.0f%%"))
+        player.set_volume(volume_percent / 100.0F);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Volume");
+
+    if (player.seekable()) {
+        ImGui::SameLine();
+        const float duration = static_cast<float>(player.duration());
+        if (!seeking) seek_position = static_cast<float>(player.position());
+        char position_format[48]{};
+        std::snprintf(position_format, sizeof(position_format), "%%.1f / %.1f s", duration);
+        ImGui::SetNextItemWidth(-1.0F);
+        const bool edited = ImGui::SliderFloat("##position", &seek_position, 0.0F, duration, position_format);
+        const bool still_seeking = ImGui::IsItemActive();
+        // One seek when the drag ends. Seeking on every tick aborts the HTTP read and
+        // leaves the demuxer on a partial file.
+        if ((seeking && !still_seeking) || (edited && !still_seeking)) player.seek(seek_position);
+        seeking = still_seeking;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Playback position");
+    }
+    ImGui::PopStyleVar();
 }
 
 } // namespace
@@ -232,51 +275,17 @@ int main(int argc, char** argv) {
     bool seeking = false;
     float seek_position = 0.0F;
     WindowChromeState window_chrome;
-    while (!open_done && player_window_open && !glfwWindowShouldClose(window)) {
-        glfwPollEvents();
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplGlfw_NewFrame();
-        ImGui::NewFrame();
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(viewport->WorkPos);
-        ImGui::SetNextWindowSize(viewport->WorkSize);
-        constexpr ImGuiWindowFlags window_flags =
-            ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
-        if (ImGui::Begin("implayer", &player_window_open, window_flags))
-            ImGui::TextUnformatted(player.state() == imvideo::State::Error ? player.error().c_str()
-                                                                           : "Opening video...");
-        ImGui::End();
-        if (!player_window_open) glfwSetWindowShouldClose(window, GLFW_TRUE);
-        ImGui::Render();
-        int width = 0;
-        int height = 0;
-        glfwGetFramebufferSize(window, &width, &height);
-        glViewport(0, 0, width, height);
-        glClearColor(0.08F, 0.08F, 0.1F, 1.0F);
-        glClear(GL_COLOR_BUFFER_BIT);
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        glfwSwapBuffers(window);
-    }
-    if (!open_done) player.close();
-    open_thread.join();
-    if (!player_window_open || glfwWindowShouldClose(window)) {
-        player.close();
-        renderer = {};
-        ImGui_ImplOpenGL3_Shutdown();
-        ImGui_ImplGlfw_Shutdown();
-        ImGui::DestroyContext();
-        glfwDestroyWindow(window);
-        glfwTerminate();
-        return 0;
-    }
-
     while (player_window_open && !glfwWindowShouldClose(window)) {
         glfwPollEvents();
-        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
+        if (open_done && open_thread.joinable()) open_thread.join();
+        const bool opened = !open_thread.joinable();
+        if (opened && glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
             glfwWaitEvents();
             continue;
         }
-        if (const auto frame = player.frame()) renderer.update(frame);
+        if (opened) {
+            if (const auto frame = player.frame()) renderer.update(frame);
+        }
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -287,72 +296,33 @@ int main(int argc, char** argv) {
         constexpr ImGuiWindowFlags window_flags =
             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
         const bool show_player = ImGui::Begin("implayer", &player_window_open, window_flags);
-        update_window_chrome(window, window_chrome);
+        if (opened) update_window_chrome(window, window_chrome);
 
         if (show_player) {
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {6.0F, 4.0F});
-            if (ImGui::Button(player.state() == imvideo::State::Playing ? "Pause" : "Play", {54.0F, 0.0F})) {
-                player.state() == imvideo::State::Playing ? player.pause() : player.play();
-            }
-            ImGui::SameLine();
-            static constexpr double rates[] = {0.5, 1.0, 1.5, 2.0};
-            static constexpr const char* labels[] = {"0.5x", "1.0x", "1.5x", "2.0x"};
-            int selected = 0;
-            const double current_rate = player.speed();
-            for (int index = 1; index < 4; ++index)
-                if (std::abs(rates[index] - current_rate) < std::abs(rates[selected] - current_rate)) selected = index;
-            const bool rate_supported = player.can_set_speed();
-            ImGui::BeginDisabled(!rate_supported);
-            ImGui::SetNextItemWidth(64.0F);
-            if (ImGui::Combo("##speed", &selected, labels, 4)) player.set_speed(rates[selected]);
-            ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip(rate_supported ? "Playback speed"
-                                                 : "Playback speed is unavailable for live or non-seekable input");
-            }
-
-            ImGui::SameLine();
-            float volume_percent = player.volume() * 100.0F;
-            ImGui::SetNextItemWidth(96.0F);
-            if (ImGui::SliderFloat("##volume", &volume_percent, 0.0F, 100.0F, "Vol %.0f%%"))
-                player.set_volume(volume_percent / 100.0F);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Volume");
-
-            if (player.seekable()) {
-                ImGui::SameLine();
-                const float duration = static_cast<float>(player.duration());
-                if (!seeking) seek_position = static_cast<float>(player.position());
-                char position_format[48]{};
-                std::snprintf(position_format, sizeof(position_format), "%%.1f / %.1f s", duration);
-                ImGui::SetNextItemWidth(-1.0F);
-                const bool edited = ImGui::SliderFloat("##position", &seek_position, 0.0F, duration, position_format);
-                const bool still_seeking = ImGui::IsItemActive();
-                // One seek when the drag ends. Seeking on every tick aborts the HTTP read and
-                // leaves the demuxer on a partial file.
-                if ((seeking && !still_seeking) || (edited && !still_seeking)) player.seek(seek_position);
-                seeking = still_seeking;
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Playback position");
-            }
-            ImGui::PopStyleVar();
-
-            if (renderer.texture() != 0) {
-                const ImVec2 available = ImGui::GetContentRegionAvail();
-                const float aspect = renderer.width() > 0 && renderer.height() > 0
-                                         ? static_cast<float>(renderer.width()) / renderer.height()
-                                         : 1.0F;
-                const float width = std::min(std::max(0.0F, available.x), std::max(0.0F, available.y) * aspect);
-                const float height = width / aspect;
-                const auto texture = (ImTextureID)(intptr_t)renderer.texture();
-                if (width > 0.0F && height > 0.0F) {
-                    const ImVec2 origin = ImGui::GetCursorScreenPos();
-                    ImGui::SetCursorScreenPos(
-                        {origin.x + (available.x - width) * 0.5F, origin.y + (available.y - height) * 0.5F});
-                    ImGui::Image(texture, {width, height});
-                }
-            } else if (player.state() == imvideo::State::Error) {
-                ImGui::TextWrapped("%s", player.error().data());
+            if (!opened) {
+                ImGui::TextUnformatted(player.state() == imvideo::State::Error ? player.error().c_str()
+                                                                               : "Opening video...");
             } else {
-                ImGui::TextUnformatted("Opening video...");
+                draw_controls(player, seeking, seek_position);
+                if (renderer.texture() != 0) {
+                    const ImVec2 available = ImGui::GetContentRegionAvail();
+                    const float aspect = renderer.width() > 0 && renderer.height() > 0
+                                             ? static_cast<float>(renderer.width()) / renderer.height()
+                                             : 1.0F;
+                    const float width = std::min(std::max(0.0F, available.x), std::max(0.0F, available.y) * aspect);
+                    const float height = width / aspect;
+                    const auto texture = (ImTextureID)(intptr_t)renderer.texture();
+                    if (width > 0.0F && height > 0.0F) {
+                        const ImVec2 origin = ImGui::GetCursorScreenPos();
+                        ImGui::SetCursorScreenPos(
+                            {origin.x + (available.x - width) * 0.5F, origin.y + (available.y - height) * 0.5F});
+                        ImGui::Image(texture, {width, height});
+                    }
+                } else if (player.state() == imvideo::State::Error) {
+                    ImGui::TextWrapped("%s", player.error().data());
+                } else {
+                    ImGui::TextUnformatted("Opening video...");
+                }
             }
         }
         ImGui::End();
@@ -368,6 +338,10 @@ int main(int argc, char** argv) {
         glfwSwapBuffers(window);
     }
 
+    if (open_thread.joinable()) {
+        if (!open_done) player.close();
+        open_thread.join();
+    }
     player.close();
     renderer = {};
     ImGui_ImplOpenGL3_Shutdown();

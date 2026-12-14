@@ -40,15 +40,17 @@ public:
     [[nodiscard]] bool opened() const noexcept { return opened_; }
     [[nodiscard]] AudioSink* sink() const noexcept { return sink_.get(); }
     [[nodiscard]] double applied_rate() const noexcept { return applied_rate_; }
-    [[nodiscard]] bool wrote_samples() const noexcept { return wrote_samples_; }
+    [[nodiscard]] bool wrote_samples() const noexcept { return written_frames_ > 0; }
     [[nodiscard]] double written_seconds() const noexcept {
         return output_rate_ ? static_cast<double>(written_frames_) / output_rate_ : 0.0;
     }
 
 private:
+    static constexpr std::uint32_t output_channels_ = 2;
+
     void release_processing();
     bool configure_filter(double rate);
-    bool append_atempo(AVFilterContext*& previous, double rate, int index);
+    bool append_atempo(AVFilterGraph* graph, AVFilterContext*& previous, double rate, int index);
     bool receive_filtered();
     void reset_resampler();
     bool configure_resampler(const AVFrame* frame);
@@ -67,9 +69,7 @@ private:
     AVFilterContext* sink_filter_ = nullptr;
     AvFramePtr filtered_;
     std::uint32_t output_rate_ = 0;
-    std::uint32_t output_channels_ = 0;
     double applied_rate_ = 1.0;
-    bool wrote_samples_ = false;
     std::uint64_t written_frames_ = 0;
     std::vector<float> samples_;
 };

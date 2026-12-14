@@ -1,14 +1,14 @@
 #include <imvideo/renderer.hpp>
 
-#include "ffmpeg_raii.hpp"
 #include "frame_internal.hpp"
-#include "gl_upload_state.hpp"
+#include "gl_api.hpp"
 
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
 #if defined(__EMSCRIPTEN__)
+#include "display_converter.hpp"
 #include "renderer_yuv.hpp"
 
 #include <emscripten/html5_webgl.h>
@@ -47,7 +47,7 @@ struct Renderer::Impl {
             }
             // Keep the public RGBA-texture contract if a host's GL state cannot
             // accommodate the offscreen draw (for example transform feedback).
-            const AvFramePtr rgba{fallback.rgba(source, geometry)};
+            const auto rgba = fallback.rgba(source, geometry);
             return rgba && update(rgba.get(), {rgba->width, rgba->height, 0});
         }
 #else
@@ -88,12 +88,7 @@ struct Renderer::Impl {
         if (create_texture) glGenTextures(1, &texture_id);
         if (texture_id != 0) {
             glBindTexture(GL_TEXTURE_2D, texture_id);
-            if (create_texture) {
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            }
+            if (create_texture) set_texture_parameters(GL_LINEAR);
         }
         glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
         if (texture_id != 0) {
@@ -135,7 +130,8 @@ Renderer::Renderer(Renderer&&) noexcept = default;
 Renderer& Renderer::operator=(Renderer&&) noexcept = default;
 
 bool Renderer::update(const Frame& frame) {
-    return frame.impl_ && frame.impl_->av_frame && impl_->update(frame.impl_->av_frame, frame.impl_->geometry);
+    return impl_ && frame.impl_ && frame.impl_->av_frame &&
+           impl_->update(frame.impl_->av_frame.get(), frame.impl_->geometry);
 }
 
 void Renderer::invalidate() noexcept {
@@ -151,8 +147,8 @@ void Renderer::invalidate() noexcept {
 #endif
 }
 
-std::uintptr_t Renderer::texture() const noexcept { return impl_->texture_id; }
-int Renderer::width() const noexcept { return impl_->width; }
-int Renderer::height() const noexcept { return impl_->height; }
+std::uintptr_t Renderer::texture() const noexcept { return impl_ ? impl_->texture_id : 0; }
+int Renderer::width() const noexcept { return impl_ ? impl_->width : 0; }
+int Renderer::height() const noexcept { return impl_ ? impl_->height : 0; }
 
 } // namespace imvideo
