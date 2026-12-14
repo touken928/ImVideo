@@ -51,10 +51,10 @@ if(IMVIDEO_BUILD_TESTS)
     include(Catch)
 
     add_executable(imvideo_unit_tests
-        tests/frame_test.cpp
-        tests/packet_queue_test.cpp
-        tests/player_control_test.cpp
-        tests/source_test.cpp
+        tests/unit/frame_test.cpp
+        tests/unit/packet_queue_test.cpp
+        tests/unit/player_control_test.cpp
+        tests/unit/source_test.cpp
     )
     target_include_directories(imvideo_unit_tests PRIVATE src)
     target_link_libraries(imvideo_unit_tests PRIVATE imvideo::imvideo Catch2::Catch2WithMain ffmpeg::avcodec)
@@ -64,13 +64,13 @@ if(IMVIDEO_BUILD_TESTS)
     )
 
     add_executable(imvideo_component_tests
-        tests/audio_pipeline_test.cpp
-        tests/player_component_test.cpp
+        tests/component/audio_pipeline_test.cpp
+        tests/component/player_component_test.cpp
     )
     target_include_directories(imvideo_component_tests PRIVATE src)
     target_link_libraries(imvideo_component_tests PRIVATE imvideo::imvideo Catch2::Catch2WithMain ffmpeg::avcodec)
     target_compile_definitions(imvideo_component_tests PRIVATE
-        IMVIDEO_TEST_IMAGE="${CMAKE_CURRENT_SOURCE_DIR}/tests/frame.xbm"
+        IMVIDEO_TEST_IMAGE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/frame.xbm"
         IMVIDEO_TEST_CLIP="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/clip.mkv"
         IMVIDEO_TEST_OFFSET="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/offset.ts"
         IMVIDEO_TEST_WIDE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/wide.mkv"
