@@ -605,13 +605,11 @@ TEST_CASE("Playback statistics are opt-in and reset on close", "[player][display
 
     imvideo::Options options;
     options.collect_statistics = true;
-    options.gpu_color_conversion = true; // Native consumers retain CPU conversion.
     REQUIRE(player.open(imvideo::Source::file(IMVIDEO_TEST_CLIP), options));
     REQUIRE(wait_until([&] { return player.statistics().cpu_converted_frames > 1; }));
     player.pause();
     const auto stats = player.statistics();
     REQUIRE(stats.decoded_frames >= stats.cpu_converted_frames);
-    REQUIRE(stats.gpu_prepared_frames == 0);
     REQUIRE(stats.decode_ms > 0.0);
     REQUIRE(stats.display_ms > 0.0);
     const auto retained = player.frame();

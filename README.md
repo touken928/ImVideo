@@ -35,14 +35,6 @@ conan create . -s build_type=Release -b missing
 The recipe creates `imvideo/x.y.z`. Consumers use the normal Conan CMake flow
 and link `imvideo::imvideo` after `find_package(imvideo CONFIG REQUIRED)`.
 
-## WebAssembly (experimental)
-
-The core library supports Emscripten, pthreads and WebGL 2 with the
-`profiles/emscripten` cross-compilation profile, virtual filesystem inputs,
-and caller-owned audio integration. Applications provide their own browser host.
-GitHub Actions also builds the WASM package and runs the installed-package
-consumer in Chromium.
-
 ## Code formatting
 
 The project is formatted with clang-format 22.1.8. Use `uvx` to run the pinned
@@ -128,11 +120,8 @@ The core package does not depend on Dear ImGui. `Renderer::texture()` returns a
 `std::uintptr_t` containing the OpenGL texture name. The application converts it
 to its UI toolkit's texture type at the call site, as shown above.
 
-For Emscripten, `Options::gpu_color_conversion` optionally retains supported
-YUV planes for GPU color conversion and rotation.
-Renderer still returns an RGBA texture, and unsupported inputs use CPU
-conversion. `Options::collect_statistics` enables per-session decode/display
-CPU timings through `Player::statistics()`. Both options default to false.
+`Options::collect_statistics` enables per-session decode/display CPU timings
+through `Player::statistics()` (disabled by default).
 
 The core package also has no audio-device dependency. Applications optionally
 implement `imvideo::AudioSink` and assign a `std::shared_ptr` to

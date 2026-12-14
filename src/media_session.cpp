@@ -19,9 +19,7 @@ namespace imvideo {
 namespace {
 
 constexpr auto hardware_candidates() noexcept {
-#if defined(__EMSCRIPTEN__)
-    return std::array<AVHWDeviceType, 0>{};
-#elif defined(_WIN32)
+#if defined(_WIN32)
     return std::array{AV_HWDEVICE_TYPE_D3D11VA, AV_HWDEVICE_TYPE_DXVA2};
 #elif defined(__APPLE__)
     return std::array{AV_HWDEVICE_TYPE_VIDEOTOOLBOX};
@@ -191,14 +189,6 @@ MediaSession::CodecPtr MediaSession::open_codec_context(const AVCodec* codec, co
         return {};
     }
     if (hardware) configure_hardware(codec, context.get());
-#if defined(__EMSCRIPTEN__)
-    context->thread_count = 1;
-    context->max_pixels = maximum_web_pixels;
-    if (static_cast<std::int64_t>(context->width) * context->height > maximum_web_pixels) {
-        error = "video exceeds the browser build's 2073600-pixel limit";
-        return {};
-    }
-#endif
     result = avcodec_open2(context.get(), codec, nullptr);
     if (result < 0) {
         error = "cannot open decoder: " + error_string(result);

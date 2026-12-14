@@ -120,9 +120,6 @@ bool AudioPipeline::configure_filter(double rate) {
     using AvFilterGraphPtr = std::unique_ptr<AVFilterGraph, AvDeleter<AVFilterGraph, avfilter_graph_free>>;
     AvFilterGraphPtr graph{avfilter_graph_alloc()};
     if (!graph) return false;
-#if defined(__EMSCRIPTEN__)
-    graph->nb_threads = 1;
-#endif
 
     char layout[256]{};
     if (av_channel_layout_describe(&codec_->ch_layout, layout, sizeof(layout)) < 0) return false;

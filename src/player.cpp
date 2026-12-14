@@ -18,13 +18,6 @@
 #include <thread>
 #include <utility>
 
-#if defined(__EMSCRIPTEN__)
-#include <emscripten/threading.h>
-#if !defined(__EMSCRIPTEN_PTHREADS__)
-#error "imvideo requires Emscripten pthreads"
-#endif
-#endif
-
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/avutil.h>
@@ -44,12 +37,7 @@ constexpr double maximum_audio_lead_seconds = 0.5;
 constexpr auto audio_drain_poll_interval = std::chrono::milliseconds(5);
 constexpr auto audio_lead_poll_interval = std::chrono::milliseconds(10);
 constexpr auto video_reanchor_lag = std::chrono::milliseconds(50);
-#if defined(__EMSCRIPTEN__)
-// Keep audio-clock presentation jitter below a browser refresh interval.
-constexpr auto audio_clock_poll_interval = std::chrono::milliseconds(2);
-#else
 constexpr auto audio_clock_poll_interval = std::chrono::milliseconds(10);
-#endif
 
 struct PresentationClock {
     std::chrono::steady_clock::time_point origin{};
@@ -88,7 +76,6 @@ struct PlaybackMetrics {
         enabled = collect;
         decoded_frames = 0;
         cpu_converted_frames = 0;
-        gpu_prepared_frames = 0;
         decode_ns = 0;
         display_ns = 0;
     }
@@ -97,14 +84,13 @@ struct PlaybackMetrics {
     [[nodiscard]] ScopedTimer time_display() noexcept { return {enabled, display_ns}; }
 
     [[nodiscard]] PlaybackStatistics snapshot() const noexcept {
-        return {decoded_frames.load(), cpu_converted_frames.load(), gpu_prepared_frames.load(),
-                static_cast<double>(decode_ns.load()) / 1000000.0, static_cast<double>(display_ns.load()) / 1000000.0};
+        return {decoded_frames.load(), cpu_converted_frames.load(), static_cast<double>(decode_ns.load()) / 1000000.0,
+                static_cast<double>(display_ns.load()) / 1000000.0};
     }
 
     bool enabled = false;
     std::atomic<std::uint64_t> decoded_frames{0};
     std::atomic<std::uint64_t> cpu_converted_frames{0};
-    std::atomic<std::uint64_t> gpu_prepared_frames{0};
     std::atomic<std::uint64_t> decode_ns{0};
     std::atomic<std::uint64_t> display_ns{0};
 };
@@ -150,14 +136,9 @@ struct Player::Impl {
     bool open(const Source& source, const Options& requested) {
         close();
         std::unique_lock life(lifecycle_mutex);
-#if defined(__EMSCRIPTEN__)
-        if (source.mode() != SourceMode::File)
-            return fail_open("browser inputs must be downloaded to the virtual filesystem first");
-#endif
         if (source.uri().empty()) return fail_open("source URI is empty");
         set_error({});
         loop = requested.loop;
-        gpu_color_conversion = requested.gpu_color_conversion;
         metrics.reset(requested.collect_statistics);
         audio_sync.reset();
         {
@@ -624,30 +605,18 @@ struct Player::Impl {
     }
 
     void publish_frame(AVFrame* decoded) {
-        DisplayFrame converted;
+        AvFramePtr converted;
         {
             const auto timer = metrics.time_display();
             AVFrame* source = session.transfer_if_hardware(decoded);
             if (!source) return;
-            converted = display.convert(source, session.video_av_stream(), gpu_color_conversion);
+            converted = display.convert(source, session.video_av_stream());
             if (source != decoded) session.release_software_frame();
-#if defined(__EMSCRIPTEN__)
-            if (!converted.frame) {
-                set_error("cannot convert video within the browser display limits");
-                set_state(State::Error);
-            }
-#endif
-            if (!converted.frame) return;
+            if (!converted) return;
         }
-        if (metrics.enabled) {
-            if (converted.frame->format == AV_PIX_FMT_RGBA)
-                ++metrics.cpu_converted_frames;
-            else
-                ++metrics.gpu_prepared_frames;
-        }
+        if (metrics.enabled) ++metrics.cpu_converted_frames;
         Frame next;
-        next.impl_ = std::make_shared<Frame::Impl>(std::move(converted.frame), decoded->best_effort_timestamp,
-                                                   converted.geometry);
+        next.impl_ = std::make_shared<Frame::Impl>(std::move(converted), decoded->best_effort_timestamp);
         std::lock_guard lock(frame_mutex);
         latest = std::move(next);
     }
@@ -756,7 +725,6 @@ struct Player::Impl {
     PlaybackMetrics metrics;
     AudioSyncState audio_sync;
     bool loop = false;
-    bool gpu_color_conversion = false;
     std::thread worker;
     std::condition_variable condition;
     std::mutex lifecycle_mutex;

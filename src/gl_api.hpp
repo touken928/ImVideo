@@ -1,8 +1,6 @@
 #pragma once
 
-#if defined(__EMSCRIPTEN__)
-#include <GLES3/gl3.h>
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl3.h>
 #elif defined(_WIN32)
@@ -35,7 +33,7 @@
 #define GL_CLAMP_TO_EDGE 0x812F
 #endif
 
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if !defined(_WIN32)
 extern "C" void glBindBuffer(GLenum, GLuint);
 #endif
 
@@ -70,8 +68,7 @@ inline void set_texture_parameters(GLint filter) noexcept {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
-// Both RGBA and planar uploads must ignore and restore the host's unpack/PBO
-// state, including WebGL's additional image-conversion flags.
+// Ignore and restore the host's unpack/PBO state around texture uploads.
 class PixelUnpackState {
 public:
     explicit PixelUnpackState(BindBufferProc bind_buffer) : bind_buffer_(bind_buffer) {
@@ -86,14 +83,6 @@ public:
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
         glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
-#if defined(__EMSCRIPTEN__)
-        glGetIntegerv(flip_y, &flip_);
-        glGetIntegerv(premultiply_alpha, &premultiply_);
-        glGetIntegerv(colorspace_conversion, &colorspace_);
-        glPixelStorei(flip_y, GL_FALSE);
-        glPixelStorei(premultiply_alpha, GL_FALSE);
-        glPixelStorei(colorspace_conversion, GL_NONE);
-#endif
     }
 
     ~PixelUnpackState() {
@@ -103,11 +92,6 @@ public:
         glPixelStorei(GL_UNPACK_SKIP_ROWS, skip_rows_);
         glPixelStorei(GL_UNPACK_SKIP_PIXELS, skip_pixels_);
         bind_buffer_(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(buffer_));
-#if defined(__EMSCRIPTEN__)
-        glPixelStorei(flip_y, flip_);
-        glPixelStorei(premultiply_alpha, premultiply_);
-        glPixelStorei(colorspace_conversion, colorspace_);
-#endif
     }
 
     PixelUnpackState(const PixelUnpackState&) = delete;
@@ -120,14 +104,6 @@ private:
     GLint skip_rows_ = 0;
     GLint skip_pixels_ = 0;
     GLint buffer_ = 0;
-#if defined(__EMSCRIPTEN__)
-    static constexpr GLenum flip_y = 0x9240;
-    static constexpr GLenum premultiply_alpha = 0x9241;
-    static constexpr GLenum colorspace_conversion = 0x9243;
-    GLint flip_ = 0;
-    GLint premultiply_ = 0;
-    GLint colorspace_ = 0;
-#endif
 };
 
 } // namespace imvideo

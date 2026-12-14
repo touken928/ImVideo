@@ -7,13 +7,6 @@
 #include <cstring>
 #include <vector>
 
-#if defined(__EMSCRIPTEN__)
-#include "display_converter.hpp"
-#include "renderer_yuv.hpp"
-
-#include <emscripten/html5_webgl.h>
-#endif
-
 extern "C" {
 #include <libavutil/pixfmt.h>
 }
@@ -22,37 +15,15 @@ namespace imvideo {
 
 struct Renderer::Impl {
     ~Impl() {
-#if defined(__EMSCRIPTEN__)
-        if (emscripten_is_webgl_context_lost(emscripten_webgl_get_current_context())) return;
-#endif
         if (texture_id != 0) glDeleteTextures(1, &texture_id);
     }
 
-    bool update(AVFrame* source, const DisplayGeometry& geometry) {
-#if defined(__EMSCRIPTEN__)
-        if (emscripten_is_webgl_context_lost(emscripten_webgl_get_current_context())) return false;
-#endif
+    bool update(AVFrame* source) {
         if (!source || source->width <= 0 || source->height <= 0 || source->width > maximum_display_dimension ||
             source->height > maximum_display_dimension)
             return false;
         if (maximum_size == 0) glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maximum_size);
         if (source->width > maximum_size || source->height > maximum_size) return false;
-#if defined(__EMSCRIPTEN__)
-        if (source->format == AV_PIX_FMT_YUV420P || source->format == AV_PIX_FMT_YUVJ420P) {
-            if (geometry.width > maximum_size || geometry.height > maximum_size) return false;
-            if (yuv.update(source, geometry, texture_id, geometry.width != width || geometry.height != height)) {
-                width = geometry.width;
-                height = geometry.height;
-                return true;
-            }
-            // Keep the public RGBA-texture contract if a host's GL state cannot
-            // accommodate the offscreen draw (for example transform feedback).
-            const auto rgba = fallback.rgba(source, geometry);
-            return rgba && update(rgba.get(), {rgba->width, rgba->height, 0});
-        }
-#else
-        (void)geometry;
-#endif
         if (source->format != AV_PIX_FMT_RGBA || !source->data[0] || source->linesize[0] < source->width * 4)
             return false;
 
@@ -118,10 +89,6 @@ struct Renderer::Impl {
     int height = 0;
     GLint maximum_size = 0;
     std::vector<std::uint8_t> pixels;
-#if defined(__EMSCRIPTEN__)
-    YuvRenderer yuv;
-    DisplayConverter fallback;
-#endif
 };
 
 Renderer::Renderer() : impl_(std::make_unique<Impl>()) {}
@@ -130,8 +97,7 @@ Renderer::Renderer(Renderer&&) noexcept = default;
 Renderer& Renderer::operator=(Renderer&&) noexcept = default;
 
 bool Renderer::update(const Frame& frame) {
-    return impl_ && frame.impl_ && frame.impl_->av_frame &&
-           impl_->update(frame.impl_->av_frame.get(), frame.impl_->geometry);
+    return impl_ && frame.impl_ && frame.impl_->av_frame && impl_->update(frame.impl_->av_frame.get());
 }
 
 void Renderer::invalidate() noexcept {
@@ -141,10 +107,6 @@ void Renderer::invalidate() noexcept {
     impl_->width = impl_->height = 0;
     impl_->maximum_size = 0;
     impl_->pixels.clear();
-#if defined(__EMSCRIPTEN__)
-    impl_->yuv.invalidate();
-    impl_->fallback.reset();
-#endif
 }
 
 std::uintptr_t Renderer::texture() const noexcept { return impl_ ? impl_->texture_id : 0; }

@@ -1,5 +1,7 @@
 #include "display_converter.hpp"
 
+#include "frame_internal.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -107,7 +109,7 @@ void DisplayConverter::reset() {
     rotated_pixels_.clear();
 }
 
-DisplayFrame DisplayConverter::convert(const AVFrame* source, const AVStream* stream, bool prefer_gpu) {
+AvFramePtr DisplayConverter::convert(const AVFrame* source, const AVStream* stream) {
     if (!source || source->width <= 0 || source->height <= 0) return {};
     int scaled_width = source->width;
     int scaled_height = source->height;
@@ -123,35 +125,7 @@ DisplayFrame DisplayConverter::convert(const AVFrame* source, const AVStream* st
     const int output_width = swap_axes ? scaled_height : scaled_width;
     const int output_height = swap_axes ? scaled_width : scaled_height;
     if (output_width > maximum_display_dimension || output_height > maximum_display_dimension) return {};
-#if defined(__EMSCRIPTEN__)
-    if (static_cast<std::int64_t>(output_width) * output_height > maximum_web_pixels) return {};
-#endif
-    const DisplayGeometry display{output_width, output_height, rotation};
-#if defined(__EMSCRIPTEN__)
-    const auto format = static_cast<AVPixelFormat>(source->format);
-    const bool supported_color = source->colorspace == AVCOL_SPC_UNSPECIFIED || source->colorspace == AVCOL_SPC_BT709 ||
-                                 source->colorspace == AVCOL_SPC_BT470BG || source->colorspace == AVCOL_SPC_SMPTE170M;
-    if (prefer_gpu && supported_color && scaled_width == source->width && source->width % 2 == 0 &&
-        source->height % 2 == 0 && (format == AV_PIX_FMT_YUV420P || format == AV_PIX_FMT_YUVJ420P)) {
-        bool valid = true;
-        for (int plane = 0; plane < 3; ++plane) {
-            const int width = plane == 0 ? source->width : (source->width + 1) / 2;
-            valid = valid && source->data[plane] && source->linesize[plane] >= width;
-        }
-        if (valid) return {AvFramePtr{av_frame_clone(source)}, display};
-    }
-#else
-    (void)prefer_gpu;
-#endif
-    return {rgba(source, display), {output_width, output_height, 0}};
-}
 
-AvFramePtr DisplayConverter::rgba(const AVFrame* source, const DisplayGeometry& geometry) {
-    if (!source || geometry.width <= 0 || geometry.height <= 0) return {};
-    const int rotation = geometry.rotation;
-    const bool swap_axes = rotation == 90 || rotation == 270;
-    const int scaled_width = swap_axes ? geometry.height : geometry.width;
-    const int scaled_height = swap_axes ? geometry.width : geometry.height;
     const ScalerKey next_key{source->width,  source->height,     scaled_width,       scaled_height,
                              source->format, source->colorspace, source->color_range};
     const bool shape_changed = !sws_ || !scaler_key_.shape_matches(next_key);
@@ -172,8 +146,8 @@ AvFramePtr DisplayConverter::rgba(const AVFrame* source, const DisplayGeometry& 
     auto output = make_av_frame();
     if (!output) return {};
     output->format = AV_PIX_FMT_RGBA;
-    output->width = geometry.width;
-    output->height = geometry.height;
+    output->width = output_width;
+    output->height = output_height;
     const int bytes = av_image_get_buffer_size(AV_PIX_FMT_RGBA, output->width, output->height, 32);
     if (bytes <= 0) return {};
     if (!rgba_pool_ || pool_size_ != bytes) {

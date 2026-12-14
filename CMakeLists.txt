@@ -5,13 +5,7 @@ option(IMVIDEO_BUILD_TESTS "Build imvideo tests" OFF)
 
 find_package(FFmpeg REQUIRED COMPONENTS avformat avcodec avutil avfilter swscale swresample)
 find_package(Threads REQUIRED)
-if(EMSCRIPTEN)
-    if(BUILD_SHARED_LIBS)
-        message(FATAL_ERROR "imvideo only supports static libraries with Emscripten")
-    endif()
-else()
-    find_package(OpenGL REQUIRED)
-endif()
+find_package(OpenGL REQUIRED)
 
 add_library(imvideo
     src/audio_pipeline.cpp
@@ -39,16 +33,8 @@ target_link_libraries(imvideo
         ffmpeg::swscale
         ffmpeg::swresample
         Threads::Threads
+        OpenGL::GL
 )
-if(EMSCRIPTEN)
-    target_sources(imvideo PRIVATE src/renderer_yuv.cpp)
-    # These are usage requirements of the static library, including its consumer.
-    target_compile_options(imvideo PUBLIC -pthread -fexceptions)
-    target_link_options(imvideo PUBLIC -pthread -fexceptions
-        "-sMIN_WEBGL_VERSION=2" "-sMAX_WEBGL_VERSION=2")
-else()
-    target_link_libraries(imvideo PRIVATE OpenGL::GL)
-endif()
 if(WIN32)
     target_link_libraries(imvideo PRIVATE ws2_32)
 endif()
@@ -75,9 +61,6 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/imvideoConfig.cmake ${CMAKE_CURRENT_BI
 )
 
 if(IMVIDEO_BUILD_TESTS)
-    if(EMSCRIPTEN)
-        message(FATAL_ERROR "Native CTest targets require a native build; cross-compile with IMVIDEO_BUILD_TESTS=OFF")
-    endif()
     enable_testing()
     find_package(Catch2 3 REQUIRED)
     include(Catch)

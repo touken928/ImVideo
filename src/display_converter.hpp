@@ -1,6 +1,6 @@
 #pragma once
 
-#include "frame_internal.hpp"
+#include "ffmpeg_raii.hpp"
 
 #include <cstdint>
 #include <vector>
@@ -11,17 +11,8 @@ struct AVBufferPool;
 
 namespace imvideo {
 
-#if defined(__EMSCRIPTEN__)
-constexpr std::int64_t maximum_web_pixels = 1920 * 1080;
-#endif
-
-struct DisplayFrame {
-    AvFramePtr frame;
-    DisplayGeometry geometry;
-};
-
-// Prepares a display frame. Deferred YUV frames retain their decoded storage
-// and carry display geometry separately.
+// Converts decoded frames to tightly aligned display RGBA, applying SAR
+// scaling and display-matrix / metadata rotation.
 class DisplayConverter {
 public:
     DisplayConverter() = default;
@@ -31,8 +22,7 @@ public:
     DisplayConverter& operator=(const DisplayConverter&) = delete;
 
     void reset();
-    [[nodiscard]] DisplayFrame convert(const AVFrame* source, const AVStream* stream, bool prefer_gpu = false);
-    [[nodiscard]] AvFramePtr rgba(const AVFrame* source, const DisplayGeometry& geometry);
+    [[nodiscard]] AvFramePtr convert(const AVFrame* source, const AVStream* stream);
 
 private:
     struct ScalerKey {
