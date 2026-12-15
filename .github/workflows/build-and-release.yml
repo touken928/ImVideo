@@ -22,21 +22,15 @@ jobs:
     name: Check clang-format
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-
-      - name: Install clang-format
-        run: python -m pip install "clang-format==${{ env.CLANG_FORMAT_VERSION }}"
-
       - name: Check C++ formatting
-        run: git ls-files -z '*.hpp' '*.cpp' | xargs -0 clang-format --dry-run --Werror
+        run: |
+          python -m pip install -q "clang-format==${{ env.CLANG_FORMAT_VERSION }}"
+          git ls-files -z '*.hpp' '*.cpp' | xargs -0 clang-format --dry-run --Werror
 
   build:
     name: Build imvideo (${{ matrix.target }})
@@ -55,74 +49,55 @@ jobs:
           - target: windows-x86_64
             conan_os: Windows
             zig_target: x86_64-windows-gnu
-            conan_args: >-
-              --options ffmpeg/*:with_ssl=False
+            conan_args: ""
 
     steps:
-      - name: Check out source
-        uses: actions/checkout@v6
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-
-      - name: Set up Zig
-        uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
 
-      - name: Install Conan
-        run: python -m pip install "conan==${{ env.CONAN_VERSION }}"
-
-      - name: Configure Zig wrappers and Conan profiles
-        shell: bash
+      - name: Configure Conan and Zig toolchain
         run: |
           set -euo pipefail
+          python -m pip install -q "conan==${{ env.CONAN_VERSION }}"
           conan profile detect --force
-          zig_bin="${{ runner.temp }}/zig-bin"
-          mkdir -p "$zig_bin"
 
+          zig_bin="${{ runner.temp }}/zig-bin"
+          mkdir -p "$zig_bin" "${{ env.CONAN_HOME }}/profiles"
+
+          extra_conf=""
           if [[ "${{ matrix.conan_os }}" == "Linux" ]]; then
-            # Zig's glibc stub exposes legacy sysctl so FFmpeg's configure sets
-            # HAVE_SYSCTL=1, even though glibc 2.32+ removed <sys/sysctl.h>.
+            # Zig's glibc stub exposes legacy sysctl (FFmpeg sets HAVE_SYSCTL=1)
+            # while glibc 2.32+ removed <sys/sysctl.h>; also expose Ubuntu multiarch paths.
             zig_sysinc="${{ runner.temp }}/zig-sysinc"
             mkdir -p "$zig_sysinc/sys"
             : > "$zig_sysinc/sys/sysctl.h"
+            inc_flags="-idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include -idirafter $zig_sysinc"
+            link_flags="-L/usr/lib/x86_64-linux-gnu -Wl,--allow-shlib-undefined"
+            extra_conf='tools.cmake.cmaketoolchain:extra_variables={"CMAKE_LIBRARY_PATH":"/usr/lib/x86_64-linux-gnu","CMAKE_LIBRARY_ARCHITECTURE":"x86_64-linux-gnu"}'
             for pair in "cc:cc" "cxx:c++"; do
-              name="${pair%%:*}"
-              sub="${pair##*:}"
-              cat > "$zig_bin/$name" <<EOF
+              cat > "$zig_bin/${pair%%:*}" <<EOF
           #!/usr/bin/env bash
           case " \$* " in
-            *" -c "*|*" -E "*|*" -S "*|*" --version "*|*" -v "*)
-              exec zig $sub -target ${{ matrix.zig_target }} -idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include -idirafter "$zig_sysinc" "\$@" ;;
-            *)
-              exec zig $sub -target ${{ matrix.zig_target }} -idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include -idirafter "$zig_sysinc" -L/usr/lib/x86_64-linux-gnu -Wl,--allow-shlib-undefined "\$@" ;;
+            *" -c "*|*" -E "*|*" -S "*|*" --version "*|*" -v "*) exec zig ${pair##*:} -target ${{ matrix.zig_target }} $inc_flags "\$@" ;;
+            *) exec zig ${pair##*:} -target ${{ matrix.zig_target }} $inc_flags $link_flags "\$@" ;;
           esac
           EOF
             done
           else
-            cat > "$zig_bin/cc" <<EOF
-          #!/usr/bin/env bash
-          exec zig cc -target ${{ matrix.zig_target }} "\$@"
-          EOF
-            cat > "$zig_bin/cxx" <<EOF
-          #!/usr/bin/env bash
-          exec zig c++ -target ${{ matrix.zig_target }} "\$@"
-          EOF
+            for pair in "cc:cc" "cxx:c++"; do
+              printf '#!/usr/bin/env bash\nexec zig %s -target %s "$@"\n' "${pair##*:}" "${{ matrix.zig_target }}" > "$zig_bin/${pair%%:*}"
+            done
           fi
-          cat > "$zig_bin/ar" <<'EOF'
-          #!/usr/bin/env bash
-          exec zig ar "$@"
-          EOF
-          cat > "$zig_bin/ranlib" <<'EOF'
-          #!/usr/bin/env bash
-          exec zig ranlib "$@"
-          EOF
-          chmod +x "$zig_bin/cc" "$zig_bin/cxx" "$zig_bin/ar" "$zig_bin/ranlib"
+          for tool in ar ranlib; do
+            printf '#!/usr/bin/env bash\nexec zig %s "$@"\n' "$tool" > "$zig_bin/$tool"
+          done
+          chmod +x "$zig_bin"/{cc,cxx,ar,ranlib}
 
-          mkdir -p "${{ env.CONAN_HOME }}/profiles"
           cat > "${{ env.CONAN_HOME }}/profiles/zig" <<EOF
           [settings]
           os=${{ matrix.conan_os }}
@@ -136,6 +111,7 @@ jobs:
           [conf]
           tools.cmake.cmaketoolchain:generator=Ninja
           tools.build:compiler_executables={"c":"$zig_bin/cc","cpp":"$zig_bin/cxx"}
+          $extra_conf
 
           [buildenv]
           CC=$zig_bin/cc
@@ -144,81 +120,41 @@ jobs:
           RANLIB=$zig_bin/ranlib
           EOF
 
-      # Isolate Conan caches per target and Zig/Conan toolchain version so
-      # Linux and Windows cross-build artifacts never collide or go stale.
-      - name: Define Conan package cache key
-        id: conan_cache_key
-        shell: bash
-        run: >-
-          echo "value=conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-${{ hashFiles('conanfile.py', 'example/implayer/conanfile.py') }}-${{ matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v') && 'release' || 'core' }}"
-          >> "$GITHUB_OUTPUT"
-
-      - name: Restore Conan package cache
+      - name: Restore Conan cache
         id: conan_cache
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CONAN_HOME }}/p
-          key: ${{ steps.conan_cache_key.outputs.value }}
+          key: conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-${{ hashFiles('conanfile.py', 'example/implayer/conanfile.py') }}-${{ matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v') && 'release' || 'core' }}
           restore-keys: |
             conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-${{ hashFiles('conanfile.py', 'example/implayer/conanfile.py') }}-
             conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-
 
       - name: Build, test, and package imvideo
         run: >-
-          conan create .
-          -pr:b default
-          -pr:h zig
-          --options "*:shared=False"
-          --build=missing
-          ${{ matrix.conan_args }}
+          conan create . -pr:b default -pr:h zig
+          --options "*:shared=False" --build=missing ${{ matrix.conan_args }}
 
-      - name: Verify release tag matches the package version
+      - name: Build and package Windows implayer
         if: matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v')
-        shell: bash
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           expected_tag="v$(conan inspect . --format=json | python -c 'import json, sys; print(json.load(sys.stdin)["version"])')"
-          if [[ "$RELEASE_TAG" != "$expected_tag" ]]; then
-            echo "Tag $RELEASE_TAG does not match Conan package version; expected $expected_tag." >&2
-            exit 1
-          fi
+          [[ "$RELEASE_TAG" == "$expected_tag" ]] || { echo "Tag $RELEASE_TAG != $expected_tag" >&2; exit 1; }
 
-      - name: Install implayer dependencies
-        if: matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v')
-        working-directory: example/implayer
-        run: >-
-          conan install . -of build
-          -pr:b default
-          -pr:h zig
-          --options "*:shared=False"
-          --options ffmpeg/*:with_ssl=False
-          --build=missing
+          (
+            cd example/implayer
+            conan install . -of build -pr:b default -pr:h zig --options "*:shared=False" --build=missing
+            cmake --preset conan-release
+            cmake --build --preset conan-release
+          )
 
-      - name: Configure implayer
-        if: matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v')
-        working-directory: example/implayer
-        run: cmake --preset conan-release
-
-      - name: Build implayer
-        if: matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v')
-        working-directory: example/implayer
-        run: cmake --build --preset conan-release
-
-      - name: Verify and package implayer
-        if: matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          set -euo pipefail
           exe="$(find example/implayer/build -type f -name 'implayer.exe')"
-          if [[ $(printf '%s\n' "$exe" | wc -l) -ne 1 || -z "$exe" ]]; then
-            echo "Expected one implayer.exe, found: $exe" >&2
-            exit 1
-          fi
+          [[ -n "$exe" && $(printf '%s\n' "$exe" | wc -l) -eq 1 ]] || { echo "Expected one implayer.exe, found: $exe" >&2; exit 1; }
 
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq binutils-mingw-w64-x86-64 zip >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq binutils-mingw-w64-x86-64 zip >/dev/null
           deps="$(x86_64-w64-mingw32-objdump -p "$exe" | grep -i 'DLL Name:' || true)"
           echo "$deps"
           if printf '%s\n' "$deps" | grep -Eiq '\b(avcodec|avformat|avutil|avfilter|swscale|swresample|glfw|libstdc\+\+|libc\+\+|libgcc|libwinpthread|msvcp|vcruntime|ucrtbase|concrt)\S*\.dll\b'; then
@@ -227,11 +163,9 @@ jobs:
           fi
 
           stage_dir="${{ runner.temp }}/implayer-windows-x86_64"
-          dist_dir="${{ github.workspace }}/dist"
-          mkdir -p "$stage_dir" "$dist_dir"
-          cp "$exe" "$stage_dir/implayer.exe"
-          cp LICENSE "$stage_dir/"
-          (cd "$stage_dir" && zip -q -r "$dist_dir/implayer-windows-x86_64.zip" .)
+          mkdir -p "$stage_dir" dist
+          cp "$exe" LICENSE "$stage_dir/"
+          (cd "$stage_dir" && zip -q -r "${{ github.workspace }}/dist/implayer-windows-x86_64.zip" .)
 
       - name: Upload Windows implayer package
         if: matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v')
@@ -242,18 +176,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # Keep reusable recipes and binary packages, but omit disposable build
-      # trees, downloaded archives, sources, and temporary files from the cache.
-      - name: Prune disposable Conan cache data
-        if: always()
+      - name: Prune and save Conan cache
+        if: always() && steps.conan_cache.outputs.cache-hit != 'true'
         run: conan cache clean "*" --source --build --download --temp
 
-      - name: Save Conan package cache
+      - name: Save Conan cache
         if: always() && steps.conan_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: ${{ env.CONAN_HOME }}/p
-          key: ${{ steps.conan_cache_key.outputs.value }}
+          key: conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-${{ hashFiles('conanfile.py', 'example/implayer/conanfile.py') }}-${{ matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v') && 'release' || 'core' }}
 
   release:
     name: Publish Windows implayer
@@ -263,27 +195,21 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-
     steps:
-      - name: Download Windows package
-        uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v7
         with:
           name: implayer-windows-x86_64
           path: dist
-
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
-        shell: bash
         run: |
           set -euo pipefail
-          assets=(
-            dist/implayer-windows-x86_64.zip
-          )
+          asset="dist/implayer-windows-x86_64.zip"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            gh release upload "$RELEASE_TAG" "$asset" --clobber
           else
-            gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --generate-notes
+            gh release create "$RELEASE_TAG" "$asset" --verify-tag --generate-notes
           fi
