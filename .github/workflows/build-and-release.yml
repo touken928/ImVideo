@@ -101,6 +101,11 @@ jobs:
           EOF
           chmod +x "$zig_bin/cc" "$zig_bin/cxx" "$zig_bin/ar" "$zig_bin/ranlib"
 
+          extra_conf=""
+          if [[ "${{ matrix.conan_os }}" == "Linux" ]]; then
+            extra_conf=$'tools.build:exelinkflags=["-Wl,--allow-shlib-undefined"]\ntools.build:sharedlinkflags=["-Wl,--allow-shlib-undefined"]'
+          fi
+
           mkdir -p "${{ env.CONAN_HOME }}/profiles"
           cat > "${{ env.CONAN_HOME }}/profiles/zig" <<EOF
           [settings]
@@ -115,6 +120,7 @@ jobs:
           [conf]
           tools.cmake.cmaketoolchain:generator=Ninja
           tools.build:compiler_executables={"c":"$zig_bin/cc","cpp":"$zig_bin/cxx"}
+          $extra_conf
 
           [buildenv]
           CC=$zig_bin/cc
