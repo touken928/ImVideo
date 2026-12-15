@@ -83,14 +83,30 @@ jobs:
           zig_bin="${{ runner.temp }}/zig-bin"
           mkdir -p "$zig_bin"
 
-          cat > "$zig_bin/cc" <<EOF
+          if [[ "${{ matrix.conan_os }}" == "Linux" ]]; then
+            for pair in "cc:cc" "cxx:c++"; do
+              name="${pair%%:*}"
+              sub="${pair##*:}"
+              cat > "$zig_bin/$name" <<EOF
+          #!/usr/bin/env bash
+          case " \$* " in
+            *" -c "*|*" -E "*|*" -S "*|*" --version "*|*" -v "*)
+              exec zig $sub -target ${{ matrix.zig_target }} -idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include "\$@" ;;
+            *)
+              exec zig $sub -target ${{ matrix.zig_target }} -idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include -L/usr/lib/x86_64-linux-gnu -Wl,--allow-shlib-undefined "\$@" ;;
+          esac
+          EOF
+            done
+          else
+            cat > "$zig_bin/cc" <<EOF
           #!/usr/bin/env bash
           exec zig cc -target ${{ matrix.zig_target }} "\$@"
           EOF
-          cat > "$zig_bin/cxx" <<EOF
+            cat > "$zig_bin/cxx" <<EOF
           #!/usr/bin/env bash
           exec zig c++ -target ${{ matrix.zig_target }} "\$@"
           EOF
+          fi
           cat > "$zig_bin/ar" <<'EOF'
           #!/usr/bin/env bash
           exec zig ar "$@"
@@ -100,11 +116,6 @@ jobs:
           exec zig ranlib "$@"
           EOF
           chmod +x "$zig_bin/cc" "$zig_bin/cxx" "$zig_bin/ar" "$zig_bin/ranlib"
-
-          extra_conf=""
-          if [[ "${{ matrix.conan_os }}" == "Linux" ]]; then
-            extra_conf=$'tools.build:exelinkflags=["-Wl,--allow-shlib-undefined"]\ntools.build:sharedlinkflags=["-Wl,--allow-shlib-undefined"]'
-          fi
 
           mkdir -p "${{ env.CONAN_HOME }}/profiles"
           cat > "${{ env.CONAN_HOME }}/profiles/zig" <<EOF
@@ -120,7 +131,6 @@ jobs:
           [conf]
           tools.cmake.cmaketoolchain:generator=Ninja
           tools.build:compiler_executables={"c":"$zig_bin/cc","cpp":"$zig_bin/cxx"}
-          $extra_conf
 
           [buildenv]
           CC=$zig_bin/cc
