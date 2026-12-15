@@ -48,7 +48,7 @@ jobs:
         include:
           - target: linux-x86_64
             conan_os: Linux
-            zig_target: x86_64-linux-gnu
+            zig_target: x86_64-linux-gnu.2.39
             conan_args: >-
               --conf tools.system.package_manager:mode=install
               --conf tools.system.package_manager:sudo=True
