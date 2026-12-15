@@ -84,6 +84,11 @@ jobs:
           mkdir -p "$zig_bin"
 
           if [[ "${{ matrix.conan_os }}" == "Linux" ]]; then
+            # Zig's glibc stub exposes legacy sysctl so FFmpeg's configure sets
+            # HAVE_SYSCTL=1, even though glibc 2.32+ removed <sys/sysctl.h>.
+            zig_sysinc="${{ runner.temp }}/zig-sysinc"
+            mkdir -p "$zig_sysinc/sys"
+            : > "$zig_sysinc/sys/sysctl.h"
             for pair in "cc:cc" "cxx:c++"; do
               name="${pair%%:*}"
               sub="${pair##*:}"
@@ -91,9 +96,9 @@ jobs:
           #!/usr/bin/env bash
           case " \$* " in
             *" -c "*|*" -E "*|*" -S "*|*" --version "*|*" -v "*)
-              exec zig $sub -target ${{ matrix.zig_target }} -idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include "\$@" ;;
+              exec zig $sub -target ${{ matrix.zig_target }} -idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include -idirafter "$zig_sysinc" "\$@" ;;
             *)
-              exec zig $sub -target ${{ matrix.zig_target }} -idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include -L/usr/lib/x86_64-linux-gnu -Wl,--allow-shlib-undefined "\$@" ;;
+              exec zig $sub -target ${{ matrix.zig_target }} -idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include -idirafter "$zig_sysinc" -L/usr/lib/x86_64-linux-gnu -Wl,--allow-shlib-undefined "\$@" ;;
           esac
           EOF
             done
