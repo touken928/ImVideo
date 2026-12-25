@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.23)
-project(imvideo VERSION 0.3.0 LANGUAGES C CXX)
+project(imvideo VERSION 0.3.0 LANGUAGES CXX)
 
 option(IMVIDEO_BUILD_TESTS "Build imvideo tests" OFF)
 
@@ -40,12 +40,8 @@ if(WIN32)
 endif()
 set_target_properties(imvideo PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 include(GNUInstallDirs)
-install(TARGETS imvideo
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-)
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(TARGETS imvideo)
+install(DIRECTORY include/ TYPE INCLUDE)
 
 if(IMVIDEO_BUILD_TESTS)
     enable_testing()

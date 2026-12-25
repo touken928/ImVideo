@@ -25,7 +25,7 @@ the host may use GLFW, SDL3, Qt, or another OpenGL context provider.
 
 ## Build and package
 
-The package uses Conan 2, CMake and Ninja. The 0.3 recipe pins FFmpeg 9.0.2
+The package uses Conan 2 and CMake. The 0.3 recipe pins FFmpeg 9.0.2
 and builds tests with Catch2 3.16.1.
 
 ```sh
@@ -68,10 +68,10 @@ source tree as a subdirectory. Build it after creating the core package.
 
 ```sh
 cd example/implayer
-conan install . -of build -s build_type=Release -b missing
+conan install . -s build_type=Release -b missing
 cmake --preset conan-release
 cmake --build --preset conan-release
-./build/build/Release/implayer /path/to/movie.mp4
+./build/Release/implayer /path/to/movie.mp4
 ```
 
 Pass an HTTP(S) URL or RTSP URL in place of a local file. The example provides

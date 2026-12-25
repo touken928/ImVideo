@@ -1,11 +1,10 @@
 from conan import ConanFile
-from conan.tools.cmake import CMake, CMakeDeps, CMakeToolchain, cmake_layout
+from conan.tools.cmake import cmake_layout
 
 
 class ImplayerConan(ConanFile):
     settings = "os", "arch", "compiler", "build_type"
-    generators = ()
-    exports_sources = "CMakeLists.txt", "src/*"
+    generators = "CMakeDeps", "CMakeToolchain"
 
     def requirements(self):
         self.requires("imvideo/0.3.0")
@@ -15,12 +14,3 @@ class ImplayerConan(ConanFile):
 
     def layout(self):
         cmake_layout(self)
-
-    def generate(self):
-        CMakeDeps(self).generate()
-        CMakeToolchain(self, generator="Ninja").generate()
-
-    def build(self):
-        cmake = CMake(self)
-        cmake.configure()
-        cmake.build()

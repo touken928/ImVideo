@@ -18,6 +18,9 @@ class ImvideoConan(ConanFile):
     default_options = {
         "shared": False,
         "fPIC": True,
+        "ffmpeg/*:avdevice": False,
+        "ffmpeg/*:avfilter": True,
+        "ffmpeg/*:with_programs": False,
         "ffmpeg/*:with_bzip2": False,
         "ffmpeg/*:with_lzma": False,
         "ffmpeg/*:with_libiconv": False,
@@ -41,12 +44,16 @@ class ImvideoConan(ConanFile):
         "CMakeLists.txt", "include/*", "src/*", "tests/*", "LICENSE"
     )
 
+    @property
+    def _build_tests(self):
+        skip_tests = self.conf.get("tools.build:skip_test", default=False, check_type=bool)
+        return not skip_tests and can_run(self)
+
     def requirements(self):
         self.requires("ffmpeg/9.0.2")
 
     def build_requirements(self):
-        skip_tests = self.conf.get("tools.build:skip_test", default=False, check_type=bool)
-        if not skip_tests and can_run(self):
+        if self._build_tests:
             self.test_requires("catch2/3.16.1")
 
     def system_requirements(self):
@@ -60,9 +67,6 @@ class ImvideoConan(ConanFile):
     def configure(self):
         if self.options.shared:
             self.options.rm_safe("fPIC")
-        self.options["ffmpeg"].avdevice = False
-        self.options["ffmpeg"].avfilter = True
-        self.options["ffmpeg"].with_programs = False
         if self.settings.os == "Linux":
             self.options["ffmpeg"].with_libalsa = False
             self.options["ffmpeg"].with_pulse = False
@@ -79,19 +83,16 @@ class ImvideoConan(ConanFile):
         cmake_layout(self)
 
     def generate(self):
-        deps = CMakeDeps(self)
-        deps.generate()
-        toolchain = CMakeToolchain(self, generator="Ninja")
-        skip_tests = self.conf.get("tools.build:skip_test", default=False, check_type=bool)
-        toolchain.variables["IMVIDEO_BUILD_TESTS"] = not skip_tests and can_run(self)
+        CMakeDeps(self).generate()
+        toolchain = CMakeToolchain(self)
+        toolchain.variables["IMVIDEO_BUILD_TESTS"] = self._build_tests
         toolchain.generate()
 
     def build(self):
         cmake = CMake(self)
         cmake.configure()
         cmake.build()
-        skip_tests = self.conf.get("tools.build:skip_test", default=False, check_type=bool)
-        if not skip_tests and can_run(self):
+        if self._build_tests:
             cmake.ctest(cli_args=["--output-on-failure"])
 
     def package(self):
@@ -99,8 +100,6 @@ class ImvideoConan(ConanFile):
         CMake(self).install()
 
     def package_info(self):
-        self.cpp_info.set_property("cmake_file_name", "imvideo")
-        self.cpp_info.set_property("cmake_target_name", "imvideo::imvideo")
         self.cpp_info.libs = ["imvideo"]
         if self.settings.os == "Macos":
             self.cpp_info.frameworks = ["OpenGL"]

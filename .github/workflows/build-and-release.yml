@@ -149,7 +149,7 @@ jobs:
 
           (
             cd example/implayer
-            conan install . -of build -pr:b default -pr:h zig --options "*:shared=False" --build=missing
+            conan install . -pr:b default -pr:h zig --options "*:shared=False" --build=missing
             cmake --preset conan-release
             cmake --build --preset conan-release
           )
