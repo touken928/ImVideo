@@ -33,9 +33,6 @@ public:
     [[nodiscard]] float aspect_ratio() const noexcept;
     // Presentation time in seconds relative to the start of the input.
     [[nodiscard]] double timestamp() const noexcept;
-    // Equality compares frame identity, including across timestamp resets.
-    [[nodiscard]] bool operator==(const Frame &other) const noexcept;
-    [[nodiscard]] bool operator!=(const Frame &other) const noexcept;
 
 private:
     struct Impl;

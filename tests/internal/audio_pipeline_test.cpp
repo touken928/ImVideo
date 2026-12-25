@@ -56,7 +56,7 @@ TEST_SUITE("internal/audio_pipeline") {
             auto codec = make_audio_codec();
             imvideo::AudioBuffer buffer;
             imvideo::AudioPipeline pipeline;
-            REQUIRE(pipeline.open(codec.get(), buffer, 48000, 1.0));
+            REQUIRE(pipeline.open(codec.get(), buffer, 48000));
 
             auto frame = make_audio_frame(format, 48000, 1024);
             std::vector<float> expected;
@@ -82,7 +82,7 @@ TEST_SUITE("internal/audio_pipeline") {
         auto codec = make_audio_codec();
         imvideo::AudioBuffer buffer;
         imvideo::AudioPipeline pipeline;
-        REQUIRE(pipeline.open(codec.get(), buffer, 48000, 1.0));
+        REQUIRE(pipeline.open(codec.get(), buffer, 48000));
 
         auto frame = make_audio_frame(AV_SAMPLE_FMT_FLT, 44100, 4410);
         auto *samples = reinterpret_cast<float *>(frame->data[0]);
@@ -101,7 +101,7 @@ TEST_SUITE("internal/audio_pipeline") {
         auto codec = make_audio_codec();
         imvideo::AudioBuffer buffer;
         imvideo::AudioPipeline pipeline;
-        REQUIRE(pipeline.open(codec.get(), buffer, 48000, 1.0));
+        REQUIRE(pipeline.open(codec.get(), buffer, 48000));
 
         const std::vector<float> filler((imvideo::AudioBuffer::capacity - 128) * 2, 0.0F);
         REQUIRE(buffer.write(filler.data(), imvideo::AudioBuffer::capacity - 128) == imvideo::AudioBuffer::capacity - 128);

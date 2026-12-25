@@ -19,8 +19,6 @@ TEST_SUITE("player/control") {
 
         CHECK_FALSE(frame);
         CHECK_FALSE(copy);
-        CHECK(frame == copy);
-        CHECK_FALSE(frame != copy);
         CHECK(frame.data() == nullptr);
         CHECK(frame.width() == 0);
         CHECK(frame.height() == 0);

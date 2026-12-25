@@ -1,6 +1,7 @@
 #include "audio.hpp"
 
 #include <charconv>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 
@@ -13,15 +14,11 @@ extern "C" {
 
 namespace imvideo {
 
-bool AudioPipeline::open(AVCodecContext *codec, AudioBuffer &buffer, int sample_rate, double rate) {
+bool AudioPipeline::open(AVCodecContext *codec, AudioBuffer &buffer, int sample_rate) {
     close();
     if (!codec || sample_rate <= 0) return false;
     codec_ = codec;
-    output_rate_ = static_cast<std::uint32_t>(sample_rate);
-    if (!configure_filter(rate)) {
-        close();
-        return false;
-    }
+    output_rate_ = sample_rate;
     buffer.allocate();
     buffer.flush();
     buffer_ = &buffer;
@@ -33,7 +30,7 @@ void AudioPipeline::close() noexcept {
     reset_resampler();
     graph_.reset();
     source_ = nullptr;
-    sink_filter_ = nullptr;
+    sink_ = nullptr;
     filtered_.reset();
     output_rate_ = 0;
     buffer_ = nullptr;
@@ -56,7 +53,7 @@ bool AudioPipeline::consume(AVFrame *decoded) {
 
 bool AudioPipeline::receive_filtered() {
     for (;;) {
-        const int result = av_buffersink_get_frame(sink_filter_, filtered_.get());
+        const int result = av_buffersink_get_frame(sink_, filtered_.get());
         if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) return true;
         if (result < 0) return false;
         const bool ok = write_frame(filtered_.get());
@@ -74,7 +71,7 @@ bool AudioPipeline::drain() {
     }
     if (resampler_) {
         constexpr int chunk = 4096;
-        samples_.resize(chunk * output_channels_);
+        samples_.resize(chunk * AudioBuffer::channels);
         for (;;) {
             auto *destination = reinterpret_cast<std::uint8_t *>(samples_.data());
             const int produced = swr_convert(resampler_.get(), &destination, chunk, nullptr, 0);
@@ -89,7 +86,7 @@ bool AudioPipeline::drain() {
 bool AudioPipeline::configure_filter(double rate) {
     graph_.reset();
     source_ = nullptr;
-    sink_filter_ = nullptr;
+    sink_ = nullptr;
     if (!codec_) return false;
 
     // Bypass the filter graph at normal speed.
@@ -133,7 +130,7 @@ bool AudioPipeline::configure_filter(double rate) {
 
     graph_ = std::move(graph);
     source_ = source;
-    sink_filter_ = sink;
+    sink_ = sink;
     return true;
 }
 
@@ -172,14 +169,11 @@ bool AudioPipeline::configure_resampler(const AVFrame *frame) {
     reset_resampler();
     SwrContext *raw = nullptr;
     AVChannelLayout output_layout = AV_CHANNEL_LAYOUT_STEREO;
-    if (swr_alloc_set_opts2(&raw, &output_layout, AV_SAMPLE_FMT_FLT, static_cast<int>(output_rate_), &frame->ch_layout,
-                            input_format, input_rate, 0, nullptr) < 0 ||
-        !raw) {
-        swr_free(&raw);
-        return false;
-    }
+    const int alloc_result = swr_alloc_set_opts2(&raw, &output_layout, AV_SAMPLE_FMT_FLT, output_rate_,
+                                                 &frame->ch_layout, input_format, input_rate, 0, nullptr);
     resampler_.reset(raw);
-    if (swr_init(resampler_.get()) < 0 || !resampler_input_layout_.copy_from(frame->ch_layout)) {
+    if (alloc_result < 0 || !resampler_ || swr_init(resampler_.get()) < 0 ||
+        !resampler_input_layout_.copy_from(frame->ch_layout)) {
         reset_resampler();
         return false;
     }
@@ -191,7 +185,7 @@ bool AudioPipeline::configure_resampler(const AVFrame *frame) {
 bool AudioPipeline::write_frame(const AVFrame *frame) {
     if (!frame || !buffer_ || frame->nb_samples < 0) return false;
     const AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
-    if (frame->format == AV_SAMPLE_FMT_FLT && frame->sample_rate == static_cast<int>(output_rate_) &&
+    if (frame->format == AV_SAMPLE_FMT_FLT && frame->sample_rate == output_rate_ &&
         av_channel_layout_compare(&frame->ch_layout, &stereo) == 0 && !resampler_) {
         buffer_->write(reinterpret_cast<const float *>(frame->data[0]), static_cast<std::size_t>(frame->nb_samples));
         return true;
@@ -203,7 +197,7 @@ bool AudioPipeline::write_frame(const AVFrame *frame) {
     if (required == 0) return true;
 
     const int capacity = static_cast<int>(required);
-    samples_.resize(static_cast<std::size_t>(capacity) * output_channels_);
+    samples_.resize(static_cast<std::size_t>(capacity) * AudioBuffer::channels);
     std::uint8_t *output[] = {reinterpret_cast<std::uint8_t *>(samples_.data())};
     const int produced = swr_convert(resampler_.get(), output, capacity,
                                      const_cast<const std::uint8_t **>(frame->extended_data), frame->nb_samples);

@@ -17,34 +17,20 @@ constexpr auto max_drop_interval = std::chrono::milliseconds(100);
 Status PlaybackScheduler::open(const std::string &uri, int sample_rate, std::atomic<bool> &stop) {
     if (!packet_ || !video_.frame || !sound_.frame) return Status::oom();
     if (auto err = media_.open(uri, stop); !err) return err;
-    if (sample_rate > 0) open_audio(sample_rate, 1.0);
+    if (sample_rate > 0) open_audio(sample_rate);
     clock_.reset(0, 1.0, Clock::now());
     return Status::success();
 }
 
-Snapshot PlaybackScheduler::initial_status() const {
-    Snapshot status;
-    status.state = State::Paused;
-    if (media_.duration() > 0) status.duration = media_.duration();
-    status.seekable = media_.seekable();
-    status.live = media_.live();
-    status.sample_rate = audio_.sample_rate();
-    return status;
+PlaybackScheduler::MediaInfo PlaybackScheduler::media_info() const noexcept {
+    return {media_.duration(), media_.seekable(), media_.live(), audio_.sample_rate()};
 }
 
-bool PlaybackScheduler::open_audio(int sample_rate, double speed) {
-    if (!media_.audio_codec()) {
-        if (!media_.open_audio()) {
-            disable_audio();
-            return false;
-        }
-    }
-    if (!media_.audio_codec()) return false;
-    if (!audio_.open(media_.audio_codec(), audio_buffer_, sample_rate, speed)) {
-        disable_audio();
-        return false;
-    }
-    return true;
+bool PlaybackScheduler::open_audio(int sample_rate) {
+    if ((media_.audio_codec() || media_.open_audio()) && audio_.open(media_.audio_codec(), audio_buffer_, sample_rate))
+        return true;
+    disable_audio();
+    return false;
 }
 
 void PlaybackScheduler::disable_audio() noexcept {
@@ -52,29 +38,23 @@ void PlaybackScheduler::disable_audio() noexcept {
     media_.disable_audio();
 }
 
-int PlaybackScheduler::set_sample_rate(int sample_rate, double speed) {
+int PlaybackScheduler::configure_audio(int sample_rate, double speed) {
     if (sample_rate == audio_.sample_rate()) return audio_.sample_rate();
     audio_.close();
     sound_.clear();
     drained_ = false;
 
-    if (sample_rate <= 0 || !open_audio(sample_rate, speed)) {
-        media_.disable_audio();
-        clock_.anchor(position_, Clock::now());
-        return 0;
-    }
-    if (media_.seekable()) {
-        auto sought = seek(position_, speed);
-        if (!sought || !*sought) {
-            disable_audio();
-            clock_.anchor(position_, Clock::now());
-            return 0;
+    if (sample_rate > 0 && open_audio(sample_rate)) {
+        if (!media_.seekable()) {
+            clock_.reset(position_, speed, Clock::now());
+            next_audio_ = position_;
+            return audio_.sample_rate();
         }
-    } else {
-        clock_.reset(position_, speed, Clock::now());
-        next_audio_ = position_;
+        if (auto sought = seek(position_, speed); sought && *sought) return audio_.sample_rate();
     }
-    return audio_.sample_rate();
+    disable_audio();
+    clock_.anchor(position_, Clock::now());
+    return 0;
 }
 
 void PlaybackScheduler::Track::consume() noexcept {
@@ -215,7 +195,7 @@ Result<double> PlaybackScheduler::step(double speed) {
     if (output_) return 0.0; // Still pending after a pause during conversion.
 
     const bool audio = audio_.opened();
-    const double played = audio ? audio_.consumed_seconds() : 0;
+    const double played = audio_.consumed_seconds();
     const double written = audio_.written_seconds();
     const double queued = written - played;
     const double now = clock_.position(Clock::now(), played, written);

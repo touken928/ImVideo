@@ -1,13 +1,12 @@
 #pragma once
 
-#include <imvideo.hpp>
-
 #include "clock.hpp"
 #include "media/audio.hpp"
 #include "media/input.hpp"
 #include "media/video.hpp"
 #include "packet_queue.hpp"
 
+#include <optional>
 #include <utility>
 
 namespace imvideo {
@@ -17,12 +16,19 @@ namespace imvideo {
 // and pre-conversion of the next display frame without C++ exceptions.
 class PlaybackScheduler {
 public:
+    struct MediaInfo {
+        std::optional<double> duration;
+        bool seekable = false;
+        bool live = false;
+        int sample_rate = 0;
+    };
+
     explicit PlaybackScheduler(AudioBuffer &audio_buffer) noexcept : audio_buffer_(audio_buffer) {
     }
 
     [[nodiscard]] Status open(const std::string &uri, int sample_rate, std::atomic<bool> &stop);
-    [[nodiscard]] Snapshot initial_status() const;
-    int set_sample_rate(int sample_rate, double speed);
+    [[nodiscard]] MediaInfo media_info() const noexcept;
+    int configure_audio(int sample_rate, double speed);
     [[nodiscard]] Result<bool> seek(double seconds, double speed);
     void resume() noexcept;
     // Advance one incremental unit of work and return the wait delay in seconds.
@@ -63,7 +69,7 @@ private:
     [[nodiscard]] double rate() const noexcept {
         return clock_.rate();
     }
-    bool open_audio(int sample_rate, double speed);
+    bool open_audio(int sample_rate);
     void disable_audio() noexcept;
     [[nodiscard]] Status change_rate(double speed);
     [[nodiscard]] Result<bool> feed_audio(double now, double queued);

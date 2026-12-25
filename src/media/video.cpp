@@ -18,10 +18,10 @@ extern "C" {
 namespace imvideo {
 
 Frame::operator bool() const noexcept {
-    return impl_ && impl_->data != nullptr;
+    return impl_ != nullptr;
 }
 const std::uint8_t *Frame::data() const noexcept {
-    return impl_ ? impl_->data : nullptr;
+    return impl_ && impl_->buffer ? impl_->buffer->data : nullptr;
 }
 int Frame::width() const noexcept {
     return impl_ ? impl_->width : 0;
@@ -42,17 +42,18 @@ float Frame::aspect_ratio() const noexcept {
 double Frame::timestamp() const noexcept {
     return impl_ ? impl_->timestamp : 0.0;
 }
-bool Frame::operator==(const Frame &other) const noexcept {
-    return impl_ == other.impl_;
-}
-bool Frame::operator!=(const Frame &other) const noexcept {
-    return !(*this == other);
-}
 
 namespace {
 
 constexpr int rgba_alignment = 32;
 constexpr int transpose_tile = 32;
+
+struct FrameUnrefGuard {
+    AVFrame *frame;
+    ~FrameUnrefGuard() {
+        av_frame_unref(frame);
+    }
+};
 
 int normalize_rotation(double angle) noexcept {
     if (!std::isfinite(angle)) return 0;
@@ -76,11 +77,10 @@ int display_rotation_degrees(const AVFrame *frame, const AVStream *stream) noexc
         if (rotation_from_matrix(side->data, side->size, rotation)) return rotation;
     }
     if (stream && stream->codecpar) {
-        for (int index = 0; index < stream->codecpar->nb_coded_side_data; ++index) {
-            const AVPacketSideData &data = stream->codecpar->coded_side_data[index];
-            if (data.type != AV_PKT_DATA_DISPLAYMATRIX) continue;
+        if (const AVPacketSideData *side = av_packet_side_data_get(
+                stream->codecpar->coded_side_data, stream->codecpar->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX)) {
             int rotation = 0;
-            if (rotation_from_matrix(data.data, data.size, rotation) && rotation != 0) return rotation;
+            if (rotation_from_matrix(side->data, side->size, rotation) && rotation != 0) return rotation;
         }
     }
     if (stream) {
@@ -148,6 +148,7 @@ DisplayConverter::Geometry DisplayConverter::compute_geometry(const AVFrame *sou
 Status DisplayConverter::download_hardware_frame(AVFrame *source) {
     if (!download_) download_ = make_av_frame();
     if (!download_) return Status::oom();
+    FrameUnrefGuard unref{download_.get()};
     if (auto err = Status::av(av_hwframe_transfer_data(download_.get(), source, 0), "hardware frame transfer failed");
         !err)
         return err;
@@ -217,12 +218,10 @@ Result<VideoImage> DisplayConverter::convert(AVFrame *source, const AVStream *st
     }
 
     if (!prepare_output_frame(geom.output_width, geom.output_height)) return Status::oom();
+    FrameUnrefGuard unref{output_frame_.get()};
 
     AVFrame *target = geom.rotation != 0 ? ensure_scratch(geom.scaled_width, geom.scaled_height) : output_frame_.get();
-    if (!target) {
-        av_frame_unref(output_frame_.get());
-        return Status::oom();
-    }
+    if (!target) return Status::oom();
 
     // Dynamic swscale consumes per-frame color metadata and caches its own graph.
     if (descriptor && !(descriptor->flags & AV_PIX_FMT_FLAG_RGB) && source->colorspace == AVCOL_SPC_UNSPECIFIED)
@@ -232,22 +231,17 @@ Result<VideoImage> DisplayConverter::convert(AVFrame *source, const AVStream *st
     target->color_trc = source->color_trc;
     target->color_primaries = source->color_primaries;
 
-    if (auto err = Status::av(sws_scale_frame(sws_.get(), target, source), "video conversion failed"); !err) {
-        av_frame_unref(output_frame_.get());
-        return err;
-    }
+    if (auto err = Status::av(sws_scale_frame(sws_.get(), target, source), "video conversion failed"); !err) return err;
     if (geom.rotation != 0)
         rotate_rgba(target->data[0], geom.scaled_width, geom.scaled_height, target->linesize[0], output_frame_->data[0],
                     output_frame_->linesize[0], geom.rotation);
 
     VideoImage result;
     result.buffer.reset(std::exchange(output_frame_->buf[0], nullptr));
-    result.data = output_frame_->data[0];
     result.width = output_frame_->width;
     result.height = output_frame_->height;
     result.stride = output_frame_->linesize[0];
     result.timestamp = timestamp;
-    av_frame_unref(output_frame_.get());
     return result;
 }
 

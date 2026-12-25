@@ -17,7 +17,7 @@ namespace {
 
 constexpr auto hardware_candidates() noexcept {
 #if defined(_WIN32)
-    return std::array{AV_HWDEVICE_TYPE_D3D11VA, AV_HWDEVICE_TYPE_DXVA2};
+    return std::array{AV_HWDEVICE_TYPE_D3D11VA};
 #elif defined(__APPLE__)
     return std::array{AV_HWDEVICE_TYPE_VIDEOTOOLBOX};
 #else
@@ -73,22 +73,22 @@ Status MediaInput::open(const std::string &uri, std::atomic<bool> &stop) {
     } else if (const auto *stream = video_av_stream(); stream->start_time != AV_NOPTS_VALUE) {
         start_time_ = stream->start_time * av_q2d(stream->time_base);
     }
-    if (format_->duration != AV_NOPTS_VALUE) duration_ = static_cast<double>(format_->duration) / AV_TIME_BASE;
-    live_ = rtsp || (http && duration_ <= 0);
+    if (format_->duration != AV_NOPTS_VALUE && format_->duration > 0)
+        duration_ = static_cast<double>(format_->duration) / AV_TIME_BASE;
+    live_ = rtsp || (http && !duration_);
     seekable_ = !live_ && (!format_->pb || (format_->pb->seekable & AVIO_SEEKABLE_NORMAL));
     return Status::success();
 }
 
-Status MediaInput::open_audio() {
+bool MediaInput::open_audio() {
     const int index = av_find_best_stream(format_.get(), AVMEDIA_TYPE_AUDIO, -1, video_stream_, nullptr, 0);
-    if (index == AVERROR_STREAM_NOT_FOUND) return Status::success();
-    if (auto err = Status::av(index, "cannot select audio stream"); !err) return err;
+    if (index < 0) return false;
 
     auto audio_decoder = open_decoder(index, false);
-    if (!audio_decoder) return std::move(audio_decoder).status();
+    if (!audio_decoder) return false;
     audio_codec_ = std::move(*audio_decoder);
     audio_stream_ = index;
-    return Status::success();
+    return true;
 }
 
 void MediaInput::disable_audio() noexcept {

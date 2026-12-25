@@ -36,7 +36,6 @@ struct Player::Impl {
 
     std::atomic<bool> stop{false}; // Also polled by FFmpeg's interrupt callback.
     AudioBuffer audio_buffer;
-    std::optional<PlaybackScheduler> session;
     std::thread worker;
 
     std::mutex mutex;
@@ -44,8 +43,8 @@ struct Player::Impl {
     Snapshot status;
     Frame pending_frame;
     std::atomic<bool> has_frame{false};
-    int desired_sample_rate = 0;
-    std::optional<int> pending_sample_rate;
+    int desired_audio_rate = 0;
+    std::optional<int> pending_audio_rate;
     std::optional<double> pending_seek;
     bool seek_ok = false;
     bool resume_pending = false;
@@ -56,6 +55,14 @@ struct Player::Impl {
 
     [[nodiscard]] bool stopped() const noexcept {
         return stop.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool has_pending_command() const noexcept {
+        return pending_audio_rate || pending_seek;
+    }
+
+    [[nodiscard]] bool has_active_session() const noexcept {
+        return status.state == State::Paused || status.state == State::Playing || status.state == State::Ended;
     }
 
     void sync_audio_playing() noexcept {
@@ -71,7 +78,7 @@ struct Player::Impl {
 
     void fail(std::string message) {
         if (stopped()) return;
-        pending_sample_rate.reset();
+        pending_audio_rate.reset();
         pending_seek.reset();
         status.error = std::move(message);
         transition(State::Error);
@@ -90,7 +97,6 @@ struct Player::Impl {
         }
         changed.notify_all();
         if (worker.joinable()) worker.join();
-        session.reset();
         audio_buffer.flush();
 
         std::lock_guard lock(mutex);
@@ -100,7 +106,7 @@ struct Player::Impl {
         status.volume = volume;
         status.loop = loop;
         clear_frame();
-        pending_sample_rate.reset();
+        pending_audio_rate.reset();
         pending_seek.reset();
         seek_ok = resume_pending = false;
     }
@@ -110,29 +116,28 @@ struct Player::Impl {
         std::lock_guard lock(mutex);
         stop.store(false, std::memory_order_release);
         status.state = State::Opening;
-        worker = std::thread(&Impl::run, this, std::move(uri), desired_sample_rate, autoplay);
+        worker = std::thread(&Impl::run, this, std::move(uri), desired_audio_rate, autoplay);
     }
 
-    void apply_sample_rate(int rate_hz) {
+    void configure_audio(int sample_rate) {
         std::unique_lock lock(mutex);
-        desired_sample_rate = rate_hz;
-        const auto state = status.state;
-        if (state == State::Paused || state == State::Playing || state == State::Ended) {
-            pending_sample_rate = rate_hz;
+        desired_audio_rate = sample_rate;
+        if (has_active_session()) {
+            pending_audio_rate = sample_rate;
             changed.notify_all();
-            changed.wait(lock, [&] { return !pending_sample_rate || stopped() || status.state == State::Error; });
+            changed.wait(lock, [&] { return !pending_audio_rate || stopped() || status.state == State::Error; });
         }
     }
 
     CommandResult handle_commands(PlaybackScheduler &playback, std::unique_lock<std::mutex> &lock) {
         const double rate = status.speed;
-        if (pending_sample_rate) {
-            const int next_rate = *pending_sample_rate;
+        if (pending_audio_rate) {
+            const int next_rate = *pending_audio_rate;
             audio_buffer.set_playing(false);
-            const int actual = with_unlocked(lock, [&] { return playback.set_sample_rate(next_rate, rate); });
+            const int actual = with_unlocked(lock, [&] { return playback.configure_audio(next_rate, rate); });
             status.sample_rate = actual;
             sync_audio_playing();
-            pending_sample_rate.reset();
+            pending_audio_rate.reset();
             changed.notify_all();
             return CommandResult::Handled;
         }
@@ -157,35 +162,35 @@ struct Player::Impl {
     }
 
     void run(std::string uri, int sample_rate, bool autoplay) {
-        session.emplace(audio_buffer);
-        if (auto err = session->open(uri, sample_rate, stop); !err) {
+        PlaybackScheduler playback(audio_buffer);
+        if (auto err = playback.open(uri, sample_rate, stop); !err) {
             std::lock_guard lock(mutex);
             fail(std::move(err.error));
             return;
         }
 
         std::unique_lock lock(mutex);
-        while (!stopped() && desired_sample_rate != sample_rate) {
-            sample_rate = desired_sample_rate;
-            with_unlocked(lock, [&] { session->set_sample_rate(sample_rate, 1.0); });
+        while (!stopped() && desired_audio_rate != sample_rate) {
+            sample_rate = desired_audio_rate;
+            with_unlocked(lock, [&] { playback.configure_audio(sample_rate, 1.0); });
         }
         if (stopped()) return;
 
-        auto initial = session->initial_status();
-        initial.volume = status.volume;
-        initial.loop = status.loop;
-        initial.state = autoplay ? State::Playing : State::Paused;
-        if (autoplay) session->resume();
-        status = std::move(initial);
+        const auto info = playback.media_info();
+        status.state = autoplay ? State::Playing : State::Paused;
+        status.duration = info.duration;
+        status.seekable = info.seekable;
+        status.live = info.live;
+        status.sample_rate = info.sample_rate;
+        if (autoplay) playback.resume();
         sync_audio_playing();
         changed.notify_all();
-        drive(*session, lock);
+        drive(playback, lock);
     }
 
     void drive(PlaybackScheduler &playback, std::unique_lock<std::mutex> &lock) {
         for (;;) {
-            changed.wait(
-                lock, [&] { return stopped() || pending_sample_rate || pending_seek || status.state == State::Playing; });
+            changed.wait(lock, [&] { return stopped() || has_pending_command() || status.state == State::Playing; });
             if (stopped()) return;
             const auto cmd = handle_commands(playback, lock);
             if (cmd == CommandResult::Failed) return;
@@ -199,7 +204,7 @@ struct Player::Impl {
                 fail(std::move(step.error));
                 return;
             }
-            if (pending_sample_rate || pending_seek || status.state != State::Playing) continue;
+            if (has_pending_command() || status.state != State::Playing) continue;
 
             if (auto image = playback.take_output()) {
                 status.position = image.timestamp;
@@ -221,8 +226,8 @@ struct Player::Impl {
                 }
             } else if (*step > 0) {
                 changed.wait_for(lock, std::chrono::duration<double>(*step), [&] {
-                    return stopped() || pending_sample_rate || pending_seek || resume_pending ||
-                           status.state != State::Playing || status.speed != rate;
+                    return stopped() || has_pending_command() || resume_pending || status.state != State::Playing ||
+                           status.speed != rate;
                 });
             }
         }
@@ -309,12 +314,12 @@ void Player::set_loop(bool loop) {
 
 bool Player::enable_audio(int sample_rate) {
     if (!impl_ || sample_rate <= 0) return false;
-    impl_->apply_sample_rate(sample_rate);
+    impl_->configure_audio(sample_rate);
     return true;
 }
 
 void Player::disable_audio() {
-    if (impl_) impl_->apply_sample_rate(0);
+    if (impl_) impl_->configure_audio(0);
 }
 
 Frame Player::take_frame() {

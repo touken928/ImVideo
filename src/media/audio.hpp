@@ -3,7 +3,6 @@
 #include "ffmpeg.hpp"
 #include "playback/audio_buffer.hpp"
 
-#include <cstdint>
 #include <vector>
 
 extern "C" {
@@ -27,7 +26,7 @@ public:
     AudioPipeline(const AudioPipeline &) = delete;
     AudioPipeline &operator=(const AudioPipeline &) = delete;
 
-    bool open(AVCodecContext *codec, AudioBuffer &buffer, int sample_rate, double rate);
+    bool open(AVCodecContext *codec, AudioBuffer &buffer, int sample_rate);
     void close() noexcept;
     bool reset_tempo(double rate);
     bool consume(AVFrame *decoded);
@@ -37,7 +36,7 @@ public:
         return buffer_ != nullptr;
     }
     [[nodiscard]] int sample_rate() const noexcept {
-        return static_cast<int>(output_rate_);
+        return output_rate_;
     }
     [[nodiscard]] bool wrote_samples() const noexcept {
         return buffer_ && buffer_->written_frames() > 0;
@@ -70,8 +69,6 @@ private:
         }
     };
 
-    static constexpr std::uint32_t output_channels_ = AudioBuffer::channels;
-
     bool configure_filter(double rate);
     bool append_atempo(AVFilterGraph *graph, AVFilterContext *&previous, double rate, int index);
     bool receive_filtered();
@@ -87,9 +84,9 @@ private:
     int resampler_input_rate_ = 0;
     AvPtr<AVFilterGraph, avfilter_graph_free> graph_;
     AVFilterContext *source_ = nullptr;
-    AVFilterContext *sink_filter_ = nullptr;
+    AVFilterContext *sink_ = nullptr;
     AvFramePtr filtered_;
-    std::uint32_t output_rate_ = 0;
+    int output_rate_ = 0;
     std::vector<float> samples_;
 };
 

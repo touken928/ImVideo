@@ -14,21 +14,12 @@ extern "C" {
 
 namespace imvideo {
 
-inline std::string av_error_string(int code, const char *operation) {
-    char message[AV_ERROR_MAX_STRING_SIZE]{};
-    av_strerror(code, message, sizeof(message));
-    return std::string(operation) + ": " + message;
-}
-
-// Lightweight exception-free status (empty string means success).
+// Lightweight exception-free status (empty error string means success).
 struct Status {
     std::string error;
 
-    [[nodiscard]] bool ok() const noexcept {
-        return error.empty();
-    }
     [[nodiscard]] explicit operator bool() const noexcept {
-        return ok();
+        return error.empty();
     }
 
     static Status success() noexcept {
@@ -41,7 +32,10 @@ struct Status {
         return fail("out of memory");
     }
     static Status av(int code, const char *operation) {
-        return code >= 0 ? success() : fail(av_error_string(code, operation));
+        if (code >= 0) return success();
+        char message[AV_ERROR_MAX_STRING_SIZE]{};
+        av_strerror(code, message, sizeof(message));
+        return fail(std::string(operation) + ": " + message);
     }
 };
 
@@ -56,26 +50,14 @@ struct Result {
     Result(Status status) noexcept : error(std::move(status.error)) {
     }
 
-    [[nodiscard]] bool ok() const noexcept {
-        return value.has_value();
-    }
     [[nodiscard]] explicit operator bool() const noexcept {
-        return ok();
+        return value.has_value();
     }
     [[nodiscard]] Status status() && noexcept {
         return {std::move(error)};
     }
     T &operator*() noexcept {
         return *value;
-    }
-    const T &operator*() const noexcept {
-        return *value;
-    }
-    T *operator->() noexcept {
-        return &*value;
-    }
-    const T *operator->() const noexcept {
-        return &*value;
     }
 };
 

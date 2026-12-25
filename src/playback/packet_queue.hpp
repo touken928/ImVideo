@@ -25,7 +25,7 @@ public:
         return size_ == capacity || bytes_ >= byte_limit;
     }
 
-    bool push(AVPacket *packet) {
+    bool push(AVPacket *packet) noexcept {
         if (full()) return false;
         auto &slot = packets_[(head_ + size_) % capacity];
         if (!slot) slot = make_av_packet();
@@ -36,7 +36,7 @@ public:
         return true;
     }
 
-    bool pop(AVPacket *packet) {
+    bool pop(AVPacket *packet) noexcept {
         if (empty()) return false;
         av_packet_unref(packet);
         av_packet_move_ref(packet, packets_[head_].get());

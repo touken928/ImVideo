@@ -4,8 +4,6 @@
 
 #include "ffmpeg.hpp"
 
-#include <cstdint>
-
 extern "C" {
 #include <libavutil/buffer.h>
 #include <libswscale/swscale.h>
@@ -20,14 +18,13 @@ constexpr int maximum_display_dimension = 16384;
 // Owns a pooled RGBA8 pixel buffer without keeping an AVFrame alive per frame.
 struct VideoImage {
     AvPtr<AVBufferRef, av_buffer_unref> buffer;
-    const std::uint8_t *data = nullptr;
     int width = 0;
     int height = 0;
     int stride = 0;
     double timestamp = 0;
 
     [[nodiscard]] explicit operator bool() const noexcept {
-        return buffer && data != nullptr;
+        return static_cast<bool>(buffer);
     }
 };
 

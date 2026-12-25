@@ -3,6 +3,7 @@
 #include "ffmpeg.hpp"
 
 #include <atomic>
+#include <optional>
 #include <string>
 
 extern "C" {
@@ -23,7 +24,7 @@ public:
     MediaInput &operator=(const MediaInput &) = delete;
 
     [[nodiscard]] Status open(const std::string &uri, std::atomic<bool> &stop);
-    [[nodiscard]] Status open_audio();
+    [[nodiscard]] bool open_audio();
     void disable_audio() noexcept;
     int read_frame(AVPacket *packet) noexcept {
         return av_read_frame(format_.get(), packet);
@@ -46,7 +47,7 @@ public:
     [[nodiscard]] const AVStream *video_av_stream() const noexcept {
         return format_->streams[video_stream_];
     }
-    [[nodiscard]] double duration() const noexcept {
+    [[nodiscard]] std::optional<double> duration() const noexcept {
         return duration_;
     }
     [[nodiscard]] bool seekable() const noexcept {
@@ -70,7 +71,7 @@ private:
     int video_stream_ = -1;
     int audio_stream_ = -1;
     double start_time_ = 0;
-    double duration_ = 0;
+    std::optional<double> duration_;
     bool seekable_ = false;
     bool live_ = false;
 };

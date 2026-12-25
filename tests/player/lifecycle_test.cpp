@@ -30,8 +30,7 @@ TEST_SUITE("player/lifecycle") {
         CHECK_FALSE(player.take_frame());
 
         const auto copied = retained;
-        CHECK(retained == copied);
-        CHECK(retained != imvideo::Frame{});
+        CHECK(copied.data() == retained.data());
         CHECK(retained.data() != nullptr);
         CHECK(retained.width() == 8);
         CHECK(retained.height() == 8);
@@ -53,7 +52,7 @@ TEST_SUITE("player/lifecycle") {
         player.play();
         const auto reopened = wait_frame(player);
         REQUIRE(reopened);
-        CHECK(retained != reopened);
+        CHECK(retained.data() != reopened.data());
     }
 
     TEST_CASE("close after pause returns and playback can reopen") {
