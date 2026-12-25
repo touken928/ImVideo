@@ -12,33 +12,80 @@
   <a href="https://github.com/touken928/ImVideo/stargazers"><img src="https://img.shields.io/github/stars/touken928/ImVideo?style=for-the-badge&amp;color=yellow&amp;logo=github" alt="GitHub stars"></a>
 </p>
 
-ImVideo accepts local files, HTTP(S) streams, and RTSP sources. It tries
-platform hardware decoders before falling back to software decoding, then
-exposes decoded RGBA8 frames through a small pipeline:
+ImVideo plays local files, HTTP(S) streams, and RTSP sources (TCP). It tries
+platform hardware decoders before falling back to multithreaded software
+decoding, and exposes display-oriented RGBA8 frames plus pull-based stereo
+float32 PCM:
 
 ```
 Path or URL -> Player -> Snapshot.frame (RGBA8) -> Your Texture / Backend
+                      -> read_audio()   (f32x2) -> Your Audio Callback
 ```
 
-The core library does not depend on OpenGL or a window toolkit; upload
-`Frame::data()` with `Frame::width()`, `Frame::height()`, and `Frame::stride()`
-to OpenGL, Vulkan, Metal, Direct3D, SDL, or any other backend.
+The core library has no dependency on OpenGL, SDL, or any window/audio toolkit.
+Upload `Frame::data()` with `width()`, `height()`, and `stride()` to OpenGL,
+Vulkan, Metal, Direct3D, or SDL.
 
-## Build and package
+## Usage
 
-The package uses Conan 2 and CMake. The 0.3 recipe pins FFmpeg 9.0.2
-and builds tests with Catch2 3.16.1.
+Include `<imvideo.hpp>`. Keep a `Player` alive across frames and upload
+`Snapshot::frame` whenever `frame != last_frame`.
+
+```cpp
+#include <imvideo.hpp>
+
+imvideo::Player player;
+imvideo::Frame last_frame;
+
+player.set_sample_rate(48000); // Optional: enable audio (0 disables)
+player.open_async("movie.mp4");
+player.play();                 // Safe to call while Opening
+
+// In the UI loop
+const auto status = player.snapshot();
+if (status.state == imvideo::State::Error) {
+    // Handle status.error
+} else if (status.frame && status.frame != last_frame) {
+    // Upload status.frame.data() (RGBA8, width(), height(), stride())
+    last_frame = status.frame;
+}
+
+// In your audio device callback (lock-free, real-time safe)
+// player.read_audio(output_stereo_f32, frame_count);
+```
+
+### API Notes
+
+- **Opening**: `open()` waits for initialization and returns a success flag;
+  `open_async()` runs probing on the worker thread. Both replace any active
+  session and enter `Paused` once ready unless `play()` was called while
+  `Opening`. Calling `close()` from another thread interrupts a blocking `open()`.
+- **Controls**: Call controls from one thread. `set_volume()`, `set_loop()`, and
+  `set_sample_rate()` take effect immediately and persist across opens.
+  Seekable inputs support `0.25x`–`4.0x` playback via `set_speed()`; live sources
+  stay at `1.0x`. `seek()` waits for the demuxer; playing from `Ended` restarts
+  a seekable input.
+- **Frames**: `Snapshot` provides one consistent read of `state`, `frame`,
+  `position`, `duration` (`std::optional<double>`), `speed`, `volume`, `loop`,
+  `seekable`, `live`, `sample_rate`, and `error`. Copying a `Frame` shares its
+  pooled RGBA8 pixels and stays valid after `close()`.
+- **Audio**: Pull interleaved stereo `float32` PCM via `read_audio()`. It is
+  lock-free, applies volume, zero-fills unfilled tail frames, and drives A/V sync
+  while buffered samples are available (falling back to the steady clock
+  otherwise). Stop calling `read_audio()` before destroying `Player`.
+
+## Build and Package
+
+Requires Conan 2 and CMake. The recipe pins FFmpeg 9.0.2 and Catch2 3.16.1.
 
 ```sh
 conan profile detect --force
 conan create . -s build_type=Release -b missing
 ```
 
-The recipe creates `imvideo/x.y.z`. Consumers use the normal Conan CMake flow
-and link `imvideo::imvideo` after `find_package(imvideo CONFIG REQUIRED)`.
+Consumers link `imvideo::imvideo` after `find_package(imvideo CONFIG REQUIRED)`.
 
-For a system build, install FFmpeg 9 development packages, pkg-config,
-and Catch2 3.16 or newer. Then run
+For a system build (FFmpeg 9 dev packages, pkg-config, Catch2 3.16+):
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DIMVIDEO_BUILD_TESTS=ON
@@ -46,24 +93,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The network cancellation test opens a temporary loopback socket.
+### Example (`implayer`)
 
-## Code formatting
-
-The project is formatted with clang-format 22.1.8. Use `uvx` to run the pinned
-version on tracked C++ sources and headers before submitting changes:
-
-```sh
-git ls-files -z '*.hpp' '*.cpp' | xargs -0 uvx --from clang-format==22.1.8 clang-format -i
-git ls-files -z '*.hpp' '*.cpp' | xargs -0 uvx --from clang-format==22.1.8 clang-format --dry-run --Werror
-```
-
-GitHub Actions runs the same check on every push.
-
-## Build the example through the package
-
-The example deliberately consumes the packaged library rather than adding the
-source tree as a subdirectory. Build it after creating the core package.
+The SDL3 + Dear ImGui example consumes the packaged `imvideo` library:
 
 ```sh
 cd example/implayer
@@ -73,105 +105,28 @@ cmake --build --preset conan-release
 ./build/Release/implayer /path/to/movie.mp4
 ```
 
-Pass an HTTP(S) URL or RTSP URL in place of a local file. The example uses SDL3
-(`SDL_Renderer` + `SDL_AudioStream`) and Dear ImGui to provide play/pause,
-seeking when supported, `0.25x` to `4.0x` playback controls, volume control,
-and aspect-preserving video scaling.
+## Development and Releases
 
-## Continuous integration and Windows releases
+### Formatting
 
-Every push builds, tests, and packages the core `imvideo` library on
-`ubuntu-latest` for Linux x86_64 and Windows x86_64 using Zig. Platform-specific
-Conan caches retain the compiled dependency packages between runs, so unchanged
-dependencies such as FFmpeg are not rebuilt from source for every commit.
+Check and format tracked C++ files with pinned `clang-format 22.1.8`:
 
-Pushing a version tag such as `vx.y.z` additionally builds the statically linked
-Windows x86_64 `implayer`, verifies that the tag matches the Conan package
-version, and publishes `implayer-windows-x86_64.zip` in the corresponding GitHub
-Release. The executable still uses Windows system libraries, but does not
-require separately distributed FFmpeg, SDL3, or MSVC runtime DLLs.
+```sh
+git ls-files -z '*.hpp' '*.cpp' | xargs -0 uvx --from clang-format==22.1.8 clang-format -i
+git ls-files -z '*.hpp' '*.cpp' | xargs -0 uvx --from clang-format==22.1.8 clang-format --dry-run --Werror
+```
+
+### CI and Windows Releases
+
+Every push checks formatting and builds/tests `imvideo` on `ubuntu-latest` for
+Linux x86_64 and Windows x86_64 using Zig with cached Conan dependencies.
+
+Pushing a version tag `vx.y.z` (matching `conanfile.py`, `CMakeLists.txt`, and
+`example/implayer/conanfile.py`) additionally builds a statically linked Windows
+x86_64 `implayer` (no FFmpeg, SDL3, or MSVC runtime DLLs required) and publishes
+`implayer-windows-x86_64.zip` to the GitHub Release:
 
 ```sh
 git tag vx.y.z
 git push origin vx.y.z
 ```
-
-Keep the library version in `conanfile.py`, `CMakeLists.txt` and the example recipe in sync.
-
-## Playback
-
-Include `<imvideo.hpp>` for the public API. Keep a `Player` alive across UI
-frames and upload `Snapshot::frame` to your graphics backend whenever the frame
-changes (`frame != last_frame`).
-
-```cpp
-#include <imvideo.hpp>
-#include <imgui.h>
-
-imvideo::Player player;
-imvideo::Frame last_frame;
-
-// Once, when the user chooses a file or URL
-player.open_async("movie.mp4");
-player.play();
-
-// In the UI loop
-const auto video = player.snapshot();
-if (video.state == imvideo::State::Error) {
-    ImGui::TextUnformatted(video.error.c_str());
-} else if (video.frame && video.frame != last_frame) {
-    // Upload video.frame.data() (RGBA8, width(), height(), stride()) to your texture
-    last_frame = video.frame;
-}
-```
-
-For a synchronous startup, `player.open("movie.mp4")` returns a success flag.
-Both opening methods accept local paths, HTTP(S) and RTSP URLs, stop and join
-any previous session first, and enter `Paused` once ready. Calling `play()`
-while `Opening` starts playback automatically as soon as initialization
-completes. `open_async()` runs probing and decoder initialization on the
-playback worker; track progress through `snapshot().state`.
-
-Call controls from one thread. `seek(seconds)` waits for the demuxer and can
-block on an in-flight network read. A second thread may use `close()` to
-interrupt a synchronous open once the state reaches `Opening`.
-
-### Public API
-
-- Pass paths and URLs directly to `open()` / `open_async()`. The player detects
-  RTSP and selects TCP.
-- Configure playback directly on `Player`: `set_volume()`, `set_loop()`,
-  `set_speed()`, and `set_sample_rate()` (volume, loop, and sample rate are
-  retained across opens and take effect immediately).
-- Read one `Snapshot` per UI tick. It owns the current `frame` and `error`,
-  together with `state`, `position`, `duration` (`std::optional<double>`),
-  `speed`, `volume`, `loop`, `seekable`, `live`, and `sample_rate`.
-  Copying `Frame` shares its RGBA8 pixels (`data()`, `width()`, `height()`,
-  `stride()`, `size_bytes()`, `aspect_ratio()`, `timestamp()`).
-- Seekable inputs support 0.25x through 4x playback. Live sources stay at 1x.
-  Seeking from `Ended` leaves the player paused at the requested position.
-  Playing directly from `Ended` restarts a seekable input.
-- Audio is pull-based. Call `player.set_sample_rate(48000)` (before or after
-  opening) and call `player.read_audio()` from your audio callback.
-  `read_audio()` is lock-free and real-time safe, applies volume, zero-fills
-  any unfilled tail frames, and returns the number of interleaved stereo
-  float32 frames read. Stop calling `read_audio()` before destroying `Player`.
-
-### Scheduling and diagnostics
-
-The control thread publishes commands to one worker. The worker keeps one
-pending decoded frame per track. It stops reading ahead at 64 packets or a
-16 MiB payload watermark per track. An individual packet can cross that
-watermark. Audio and video share a single interruptible wait. Buffered PCM in
-the internal lock-free ring constrains presentation as frames are pulled through
-`read_audio()`. Before the first audio sample, between audio segments and after
-the audio tail, the steady clock advances video.
-
-Audio is optional. Call `set_sample_rate()` with a positive rate to enable
-decoding, tempo filtering and stereo resampling. Without an audio stream, video
-still plays. The worker drains buffered samples before ending or looping finite
-media. Speed changes with audio seek back to the presented position and rebuild
-the tempo filter.
-
-Hardware frames are downloaded for CPU conversion to RGBA. A retained `Frame`
-stays valid after closing the player.
