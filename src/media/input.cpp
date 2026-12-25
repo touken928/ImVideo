@@ -13,7 +13,6 @@ extern "C" {
 }
 
 namespace imvideo {
-
 namespace {
 
 constexpr auto hardware_candidates() noexcept {
@@ -37,35 +36,42 @@ AVPixelFormat choose_hardware_format(AVCodecContext *context, const AVPixelForma
     return software;
 }
 
+int interrupt_check(void *flag) noexcept {
+    return static_cast<std::atomic<bool> *>(flag)->load(std::memory_order_relaxed) ? 1 : 0;
+}
+
 } // namespace
 
 MediaInput::MediaInput(const std::string &uri, std::atomic<bool> &stop) {
     if (uri.empty()) throw std::runtime_error("source URI is empty");
+
     const bool rtsp = av_stristart(uri.c_str(), "rtsp://", nullptr) || av_stristart(uri.c_str(), "rtsps://", nullptr);
     const bool http = av_stristart(uri.c_str(), "http://", nullptr) || av_stristart(uri.c_str(), "https://", nullptr);
-    AVFormatContext *input = avformat_alloc_context();
-    if (!input) throw std::bad_alloc();
-    input->interrupt_callback = {[](void *flag) { return static_cast<std::atomic<bool> *>(flag)->load() ? 1 : 0; },
-                                 &stop};
-    AVDictionary *options = nullptr;
-    if (rtsp) av_dict_set(&options, "rtsp_transport", "tcp", 0);
-    const int result = avformat_open_input(&input, uri.c_str(), nullptr, &options);
-    av_dict_free(&options);
-    format_.reset(input);
-    check_av(result, "cannot open input");
-    check_av(avformat_find_stream_info(input, nullptr), "cannot read stream information");
 
-    video_stream_ = av_find_best_stream(input, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+    AVFormatContext *raw = avformat_alloc_context();
+    if (!raw) throw std::bad_alloc();
+    raw->interrupt_callback = {interrupt_check, &stop};
+
+    AVDictionary *raw_options = nullptr;
+    if (rtsp) av_dict_set(&raw_options, "rtsp_transport", "tcp", 0);
+    const int open_result = avformat_open_input(&raw, uri.c_str(), nullptr, &raw_options);
+    AvPtr<AVDictionary, av_dict_free> options{raw_options};
+    format_.reset(raw);
+    check_av(open_result, "cannot open input");
+    check_av(avformat_find_stream_info(format_.get(), nullptr), "cannot read stream information");
+
+    video_stream_ = av_find_best_stream(format_.get(), AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
     check_av(video_stream_, "input has no decodable video stream");
     video_codec_ = open_decoder(video_stream_, true);
 
-    if (input->start_time != AV_NOPTS_VALUE)
-        start_time_ = static_cast<double>(input->start_time) / AV_TIME_BASE;
-    else if (const auto *stream = video_av_stream(); stream->start_time != AV_NOPTS_VALUE)
+    if (format_->start_time != AV_NOPTS_VALUE) {
+        start_time_ = static_cast<double>(format_->start_time) / AV_TIME_BASE;
+    } else if (const auto *stream = video_av_stream(); stream->start_time != AV_NOPTS_VALUE) {
         start_time_ = stream->start_time * av_q2d(stream->time_base);
-    if (input->duration != AV_NOPTS_VALUE) duration_ = static_cast<double>(input->duration) / AV_TIME_BASE;
+    }
+    if (format_->duration != AV_NOPTS_VALUE) duration_ = static_cast<double>(format_->duration) / AV_TIME_BASE;
     live_ = rtsp || (http && duration_ <= 0);
-    seekable_ = !live_ && (!input->pb || (input->pb->seekable & AVIO_SEEKABLE_NORMAL));
+    seekable_ = !live_ && (!format_->pb || (format_->pb->seekable & AVIO_SEEKABLE_NORMAL));
 }
 
 void MediaInput::open_audio() {
@@ -81,7 +87,7 @@ void MediaInput::disable_audio() noexcept {
     audio_stream_ = -1;
 }
 
-bool MediaInput::seek(double seconds) {
+bool MediaInput::seek(double seconds) noexcept {
     const auto timestamp = static_cast<std::int64_t>(std::llround((start_time_ + seconds) * AV_TIME_BASE));
     if (!seekable_ || av_seek_frame(format_.get(), -1, timestamp, AVSEEK_FLAG_BACKWARD) < 0) return false;
     avcodec_flush_buffers(video_codec_.get());
@@ -99,13 +105,22 @@ MediaInput::CodecPtr MediaInput::open_decoder(int index, bool hardware) {
     const auto *params = format_->streams[index]->codecpar;
     const auto *codec = avcodec_find_decoder(params->codec_id);
     if (!codec) throw std::runtime_error("decoder is unavailable");
+
     CodecPtr context{avcodec_alloc_context3(codec)};
     if (!context) throw std::bad_alloc();
     check_av(avcodec_parameters_to_context(context.get(), params), "cannot configure decoder");
-    if (hardware) configure_hardware(codec, context.get());
+
+    if (hardware) {
+        hardware_format_ = AV_PIX_FMT_NONE;
+        configure_hardware(codec, context.get());
+    }
     if (!context->hw_device_ctx) context->thread_count = 0;
+
     const int result = avcodec_open2(context.get(), codec, nullptr);
-    if (result < 0 && hardware && hardware_format_ != AV_PIX_FMT_NONE) return open_decoder(index, false);
+    if (result < 0 && hardware && hardware_format_ != AV_PIX_FMT_NONE) {
+        hardware_format_ = AV_PIX_FMT_NONE;
+        return open_decoder(index, false);
+    }
     check_av(result, "cannot open decoder");
     return context;
 }

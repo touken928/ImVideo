@@ -12,52 +12,52 @@ extern "C" {
 
 namespace imvideo {
 
-// The demuxer and all its decoders have the lifetime of one open input.
+// Owns the demuxer and video/audio decoders for one open input.
 // The interrupt flag must outlive the session, including format teardown.
 class MediaInput {
 public:
     MediaInput(const std::string &uri, std::atomic<bool> &stop);
 
-    // The hardware format callback points into this object.
+    // Hardware format callback points into this object.
     MediaInput(const MediaInput &) = delete;
     MediaInput &operator=(const MediaInput &) = delete;
 
     void open_audio();
     void disable_audio() noexcept;
-    int read_frame(AVPacket *packet) {
+    int read_frame(AVPacket *packet) noexcept {
         return av_read_frame(format_.get(), packet);
     }
-    bool seek(double seconds);
-    double timestamp(const AVFrame &frame, int stream, double fallback) const noexcept;
+    bool seek(double seconds) noexcept;
+    [[nodiscard]] double timestamp(const AVFrame &frame, int stream, double fallback) const noexcept;
 
-    AVCodecContext *video_codec() const noexcept {
+    [[nodiscard]] AVCodecContext *video_codec() const noexcept {
         return video_codec_.get();
     }
-    AVCodecContext *audio_codec() const noexcept {
+    [[nodiscard]] AVCodecContext *audio_codec() const noexcept {
         return audio_codec_.get();
     }
-    int video_stream() const noexcept {
+    [[nodiscard]] int video_stream() const noexcept {
         return video_stream_;
     }
-    int audio_stream() const noexcept {
+    [[nodiscard]] int audio_stream() const noexcept {
         return audio_stream_;
     }
-    const AVStream *video_av_stream() const noexcept {
+    [[nodiscard]] const AVStream *video_av_stream() const noexcept {
         return format_->streams[video_stream_];
     }
-    double duration() const noexcept {
+    [[nodiscard]] double duration() const noexcept {
         return duration_;
     }
-    bool seekable() const noexcept {
+    [[nodiscard]] bool seekable() const noexcept {
         return seekable_;
     }
-    bool live() const noexcept {
+    [[nodiscard]] bool live() const noexcept {
         return live_;
     }
 
 private:
-    using FormatPtr = std::unique_ptr<AVFormatContext, AvDeleter<AVFormatContext, avformat_close_input>>;
-    using CodecPtr = std::unique_ptr<AVCodecContext, AvDeleter<AVCodecContext, avcodec_free_context>>;
+    using FormatPtr = AvPtr<AVFormatContext, avformat_close_input>;
+    using CodecPtr = AvPtr<AVCodecContext, avcodec_free_context>;
 
     CodecPtr open_decoder(int index, bool hardware);
     void configure_hardware(const AVCodec *codec, AVCodecContext *context);

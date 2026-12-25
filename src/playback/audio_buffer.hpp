@@ -43,15 +43,12 @@ public:
     // Producer-only. Logically discards buffered samples without racing with
     // the consumer and resets written/consumed frame counters.
     void flush() noexcept {
-        const std::uint64_t w = write_index_.load(std::memory_order_relaxed);
-        epoch_start_.store(w, std::memory_order_release);
+        epoch_start_.store(write_index_.load(std::memory_order_relaxed), std::memory_order_release);
     }
 
     // Producer-only queries relative to the latest flush().
     [[nodiscard]] std::uint64_t written_frames() const noexcept {
-        const std::uint64_t w = write_index_.load(std::memory_order_relaxed);
-        const std::uint64_t epoch = epoch_start_.load(std::memory_order_relaxed);
-        return w - epoch;
+        return write_index_.load(std::memory_order_relaxed) - epoch_start_.load(std::memory_order_relaxed);
     }
 
     [[nodiscard]] std::uint64_t consumed_frames() const noexcept {
@@ -87,15 +84,8 @@ public:
         if (count > 0) {
             const std::size_t offset = static_cast<std::size_t>(r & mask);
             const std::size_t first = std::min(count, capacity - offset);
-            const float *src1 = storage_.get() + offset * channels;
-            for (std::size_t i = 0; i < first * channels; ++i)
-                samples[i] = src1[i] * gain;
-            if (count > first) {
-                const float *src2 = storage_.get();
-                float *dst2 = samples + first * channels;
-                for (std::size_t i = 0; i < (count - first) * channels; ++i)
-                    dst2[i] = src2[i] * gain;
-            }
+            copy_scaled(samples, storage_.get() + offset * channels, first * channels, gain);
+            if (count > first) copy_scaled(samples + first * channels, storage_.get(), (count - first) * channels, gain);
             read_index_.store(r + count, std::memory_order_release);
         }
         if (count < frames) std::fill_n(samples + count * channels, (frames - count) * channels, 0.0F);
@@ -103,6 +93,11 @@ public:
     }
 
 private:
+    static void copy_scaled(float *dst, const float *src, std::size_t count, float gain) noexcept {
+        for (std::size_t i = 0; i < count; ++i)
+            dst[i] = src[i] * gain;
+    }
+
     std::uint64_t advance_discard() noexcept {
         std::uint64_t r = read_index_.load(std::memory_order_relaxed);
         const std::uint64_t epoch = epoch_start_.load(std::memory_order_acquire);
@@ -114,10 +109,11 @@ private:
     }
 
     std::unique_ptr<float[]> storage_;
-    std::atomic<std::uint64_t> write_index_{0};
-    std::atomic<std::uint64_t> read_index_{0};
+    // Separate producer and consumer atomics onto distinct cache lines.
+    alignas(64) std::atomic<std::uint64_t> write_index_{0};
     std::atomic<std::uint64_t> epoch_start_{0};
-    std::atomic<bool> playing_{false};
+    alignas(64) std::atomic<std::uint64_t> read_index_{0};
+    alignas(64) std::atomic<bool> playing_{false};
     std::atomic<float> volume_{1.0F};
 };
 

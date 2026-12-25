@@ -2,6 +2,7 @@
 
 #include "media/ffmpeg.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 
@@ -29,7 +30,7 @@ public:
         auto &slot = packets_[(head_ + size_) % capacity];
         if (!slot) slot = make_av_packet();
         if (!slot) return false;
-        bytes_ += packet->size;
+        bytes_ += static_cast<std::size_t>(std::max(0, packet->size));
         av_packet_move_ref(slot.get(), packet);
         ++size_;
         return true;
@@ -40,7 +41,7 @@ public:
         av_packet_unref(packet);
         av_packet_move_ref(packet, packets_[head_].get());
         head_ = (head_ + 1) % capacity;
-        bytes_ -= packet->size;
+        bytes_ -= static_cast<std::size_t>(std::max(0, packet->size));
         --size_;
         return true;
     }

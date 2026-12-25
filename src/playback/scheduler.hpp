@@ -8,75 +8,84 @@
 #include "media/video.hpp"
 #include "packet_queue.hpp"
 
+#include <utility>
+
 namespace imvideo {
 
-// The worker opens the input and drives decoding. The control thread
-// releases the session after joining the worker.
+// Single-threaded playback state machine driven by the player worker.
+// Coordinates demuxing, video/audio decoding, audio-master synchronization,
+// and pre-conversion of the next display frame.
 class PlaybackScheduler {
 public:
-    PlaybackScheduler(const std::string &uri, int sample_rate, AudioBuffer &audio_buffer,
-                      std::atomic<bool> &stop);
-    Snapshot initial_status() const;
+    PlaybackScheduler(const std::string &uri, int sample_rate, AudioBuffer &audio_buffer, std::atomic<bool> &stop);
+
+    [[nodiscard]] Snapshot initial_status() const;
     int set_sample_rate(int sample_rate, double speed);
     bool seek(double seconds, double speed);
     void resume();
-    // Advance one operation and return the delay in seconds until the next step.
+    // Advance one incremental unit of work and return the wait delay in seconds.
     double step(double speed);
 
-    bool ended = false;
-    double position = 0;
-    AvFramePtr output;
+    [[nodiscard]] bool ended() const noexcept {
+        return ended_;
+    }
+    [[nodiscard]] VideoImage take_output() noexcept {
+        return std::exchange(output_, {});
+    }
 
 private:
     struct Track {
-        PacketQueue packets;
-        AvFramePtr frame = make_av_frame();
         enum class State { NeedPacket,
                            Receiving,
                            Ready,
                            Finished };
+
+        PacketQueue packets;
+        AvFramePtr frame = make_av_frame();
         State state = State::NeedPacket;
-        bool ready() const {
+
+        [[nodiscard]] bool ready() const noexcept {
             return state == State::Ready;
         }
-        bool finished() const {
+        [[nodiscard]] bool finished() const noexcept {
             return state == State::Finished;
         }
-        bool needs_input() const {
+        [[nodiscard]] bool needs_input() const noexcept {
             return state == State::NeedPacket && packets.empty();
         }
-        void clear();
-        void consume();
+        void clear() noexcept;
+        void consume() noexcept;
         bool decode(AVCodecContext *codec, AVPacket *packet, bool eof);
     };
 
-    struct PreparedFrame {
-        AvFramePtr frame;
-        double seconds = 0;
-    };
-
-    double rate() const {
+    [[nodiscard]] double rate() const noexcept {
         return clock_.rate();
     }
+    bool open_audio(int sample_rate, double speed);
+    void disable_audio() noexcept;
     void change_rate(double speed);
     bool feed_audio(double now, double queued);
-    void publish(AvFramePtr frame, double seconds);
+    void publish(VideoImage frame);
     void prepare_video(double now);
-    double read();
+    double read_packet();
 
     MediaInput media_;
     AudioBuffer &audio_buffer_;
     AudioPipeline audio_;
     Track video_;
     Track sound_;
-    PreparedFrame prepared_;
+    VideoImage prepared_;
+    VideoImage output_;
     AvPacketPtr packet_ = make_av_packet();
     DisplayConverter display_;
     PlaybackClock clock_;
+
     bool eof_ = false;
     bool drained_ = false;
     bool first_ = true;
+    bool ended_ = false;
     PlaybackClock::Time last_display_{};
+    double position_ = 0;
     double discard_before_ = 0;
     double next_audio_ = 0;
 };

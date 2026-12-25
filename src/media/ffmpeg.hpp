@@ -22,16 +22,20 @@ inline void check_av(int result, const char *operation) {
 template <typename T, void (*Release)(T **)>
 struct AvDeleter {
     void operator()(T *value) const noexcept {
-        Release(&value);
+        if (value) Release(&value);
     }
 };
 
-using AvFramePtr = std::unique_ptr<AVFrame, AvDeleter<AVFrame, av_frame_free>>;
-using AvPacketPtr = std::unique_ptr<AVPacket, AvDeleter<AVPacket, av_packet_free>>;
+template <typename T, void (*Release)(T **)>
+using AvPtr = std::unique_ptr<T, AvDeleter<T, Release>>;
+
+using AvFramePtr = AvPtr<AVFrame, av_frame_free>;
+using AvPacketPtr = AvPtr<AVPacket, av_packet_free>;
 
 inline AvFramePtr make_av_frame() {
     return AvFramePtr{av_frame_alloc()};
 }
+
 inline AvPacketPtr make_av_packet() {
     return AvPacketPtr{av_packet_alloc()};
 }
