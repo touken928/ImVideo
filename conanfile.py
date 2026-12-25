@@ -53,7 +53,7 @@ class ImvideoConan(ConanFile):
 
     def build_requirements(self):
         if self._build_tests:
-            self.test_requires("catch2/3.16.1")
+            self.test_requires("doctest/2.5.3")
 
     def config_options(self):
         if self.settings.os == "Windows":

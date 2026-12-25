@@ -76,7 +76,7 @@ if (status.state == imvideo::State::Error) {
 
 ## Build and Package
 
-Requires Conan 2 and CMake. The recipe pins FFmpeg 9.0.2 and Catch2 3.16.1.
+Requires Conan 2 and CMake. The recipe pins FFmpeg 9.0.2 and doctest 2.5.3.
 
 ```sh
 conan profile detect --force
@@ -85,7 +85,7 @@ conan create . -s build_type=Release -b missing
 
 Consumers link `imvideo::imvideo` after `find_package(imvideo CONFIG REQUIRED)`.
 
-For a system build (FFmpeg 9 dev packages, pkg-config, Catch2 3.16+):
+For a system build (FFmpeg 9 dev packages, pkg-config, doctest):
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DIMVIDEO_BUILD_TESTS=ON

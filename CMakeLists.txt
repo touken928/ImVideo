@@ -42,42 +42,39 @@ install(DIRECTORY include/ TYPE INCLUDE)
 
 if(IMVIDEO_BUILD_TESTS)
     enable_testing()
-    find_package(Catch2 3.16 REQUIRED)
-    include(Catch)
+    find_package(doctest REQUIRED)
+    include(doctest)
 
-    add_executable(imvideo_unit_tests
-        tests/unit/audio_buffer_test.cpp
-        tests/unit/frame_test.cpp
-        tests/unit/packet_queue_test.cpp
-        tests/unit/playback_clock_test.cpp
-        tests/unit/player_control_test.cpp
+    add_executable(imvideo_internal_tests
+        tests/main.cpp
+        tests/internal/audio_buffer_test.cpp
+        tests/internal/audio_pipeline_test.cpp
+        tests/internal/clock_test.cpp
+        tests/internal/packet_queue_test.cpp
     )
-    target_include_directories(imvideo_unit_tests PRIVATE src)
-    target_link_libraries(imvideo_unit_tests PRIVATE imvideo::imvideo Catch2::Catch2WithMain ${media_libs})
-    catch_discover_tests(imvideo_unit_tests
-        TEST_PREFIX "unit: "
-        PROPERTIES LABELS unit TIMEOUT 10
+    target_include_directories(imvideo_internal_tests PRIVATE src)
+    target_link_libraries(imvideo_internal_tests PRIVATE imvideo::imvideo doctest::doctest ${media_libs})
+    doctest_discover_tests(imvideo_internal_tests
+        TEST_PREFIX "internal: "
+        PROPERTIES LABELS internal TIMEOUT 10
     )
 
-    add_executable(imvideo_component_tests
-        tests/component/audio_pipeline_test.cpp
-        tests/component/player_component_test.cpp
+    add_executable(imvideo_player_tests
+        tests/main.cpp
+        tests/player/control_test.cpp
+        tests/player/lifecycle_test.cpp
+        tests/player/playback_test.cpp
+        tests/player/audio_test.cpp
     )
-    target_include_directories(imvideo_component_tests PRIVATE src)
-    target_link_libraries(imvideo_component_tests PRIVATE imvideo::imvideo Catch2::Catch2WithMain ${media_libs})
-    target_compile_definitions(imvideo_component_tests PRIVATE
-        IMVIDEO_TEST_DELAYED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/delayed.mkv"
-        IMVIDEO_TEST_GAP="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/gap.mkv"
-        IMVIDEO_TEST_IMAGE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/frame.xbm"
-        IMVIDEO_TEST_CLIP="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/clip.mkv"
-        IMVIDEO_TEST_OFFSET="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/offset.ts"
-        IMVIDEO_TEST_WIDE="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/wide.mkv"
-        IMVIDEO_TEST_ROTATED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rotated.mkv")
+    target_link_libraries(imvideo_player_tests PRIVATE imvideo::imvideo doctest::doctest)
+    target_compile_definitions(imvideo_player_tests PRIVATE
+        IMVIDEO_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
+    )
     if(WIN32)
-        target_link_libraries(imvideo_component_tests PRIVATE ws2_32)
+        target_link_libraries(imvideo_player_tests PRIVATE ws2_32)
     endif()
-    catch_discover_tests(imvideo_component_tests
-        TEST_PREFIX "component: "
-        PROPERTIES LABELS component TIMEOUT 10
+    doctest_discover_tests(imvideo_player_tests
+        TEST_PREFIX "player: "
+        PROPERTIES LABELS player TIMEOUT 10
     )
 endif()
