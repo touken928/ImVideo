@@ -1,4 +1,4 @@
-#include "packet_queue.hpp"
+#include "playback/packet_queue.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -63,10 +63,21 @@ TEST_CASE("Clearing read-ahead releases payloads and permits a new seek generati
 
     auto next = packet_with_value(8);
     REQUIRE(queue.push(next.get()));
-    queue.release();
-    REQUIRE(queue.empty());
-    auto reopened = packet_with_value(9);
-    REQUIRE(queue.push(reopened.get()));
+    REQUIRE_FALSE(queue.empty());
     REQUIRE(queue.pop(packet.get()));
-    REQUIRE(packet->pts == 9);
+    REQUIRE(packet->pts == 8);
+}
+
+TEST_CASE("Large packets stop read-ahead until consumed or cleared", "[packet][queue]") {
+    imvideo::PacketQueue queue;
+    auto packet = imvideo::make_av_packet();
+    REQUIRE(packet);
+    REQUIRE(av_new_packet(packet.get(), imvideo::PacketQueue::byte_limit) == 0);
+    REQUIRE(queue.push(packet.get()));
+    REQUIRE(queue.full());
+    REQUIRE(queue.pop(packet.get()));
+    REQUIRE_FALSE(queue.full());
+    REQUIRE(queue.push(packet.get()));
+    queue.clear();
+    REQUIRE_FALSE(queue.full());
 }

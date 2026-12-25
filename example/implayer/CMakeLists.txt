@@ -18,7 +18,6 @@ find_file(IMGUI_IMPL_OPENGL3_SOURCE imgui_impl_opengl3.cpp PATHS ${IMGUI_BACKEND
 
 add_executable(implayer
     src/main.cpp
-    src/miniaudio_sink.cpp
     ${IMGUI_IMPL_GLFW_SOURCE}
     ${IMGUI_IMPL_OPENGL3_SOURCE}
 )

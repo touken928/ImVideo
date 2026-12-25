@@ -1,5 +1,4 @@
-#include <imvideo/frame.hpp>
-#include <imvideo/renderer.hpp>
+#include <imvideo/imvideo.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -9,7 +8,7 @@ TEST_CASE("A default frame is empty", "[frame]") {
     REQUIRE_FALSE(frame);
     REQUIRE(frame.width() == 0);
     REQUIRE(frame.height() == 0);
-    REQUIRE(frame.pts() == 0);
+    REQUIRE(frame.timestamp() == 0);
 }
 
 TEST_CASE("Empty frames remain empty when copied", "[frame]") {
@@ -27,8 +26,10 @@ TEST_CASE("Renderer invalidation is safe without a graphics context", "[renderer
     renderer.invalidate();
     renderer.invalidate();
 
-    REQUIRE(renderer.texture() == 0);
-    REQUIRE(renderer.width() == 0);
-    REQUIRE(renderer.height() == 0);
-    REQUIRE_FALSE(renderer.update({}));
+    const auto view = renderer.update({});
+    REQUIRE_FALSE(view);
+    REQUIRE(view.id == 0);
+    REQUIRE(view.width == 0);
+    REQUIRE(view.height == 0);
+    REQUIRE(view.aspect_ratio() == 0);
 }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ffmpeg_raii.hpp"
+#include "media/ffmpeg.hpp"
 
 #include <array>
 #include <cstddef>
@@ -13,15 +13,19 @@ class PacketQueue {
 public:
     static constexpr std::size_t capacity = 64;
 
+    // Admit the packet just read, then stop prefetching even when one large
+    // keyframe alone crosses this watermark.
+    static constexpr std::size_t byte_limit = 16 * 1024 * 1024;
+
     [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
-    [[nodiscard]] bool full() const noexcept { return size_ == capacity; }
-    [[nodiscard]] std::size_t size() const noexcept { return size_; }
+    [[nodiscard]] bool full() const noexcept { return size_ == capacity || bytes_ >= byte_limit; }
 
     bool push(AVPacket* packet) {
         if (full()) return false;
         auto& slot = packets_[(head_ + size_) % capacity];
         if (!slot) slot = make_av_packet();
         if (!slot) return false;
+        bytes_ += packet->size;
         av_packet_move_ref(slot.get(), packet);
         ++size_;
         return true;
@@ -32,6 +36,7 @@ public:
         av_packet_unref(packet);
         av_packet_move_ref(packet, packets_[head_].get());
         head_ = (head_ + 1) % capacity;
+        bytes_ -= packet->size;
         --size_;
         return true;
     }
@@ -42,16 +47,12 @@ public:
             head_ = (head_ + 1) % capacity;
             --size_;
         }
-        head_ = 0;
-    }
-
-    void release() noexcept {
-        for (auto& packet : packets_) packet.reset();
-        head_ = size_ = 0;
+        head_ = bytes_ = 0;
     }
 
 private:
     std::array<AvPacketPtr, capacity> packets_;
+    std::size_t bytes_ = 0;
     std::size_t head_ = 0;
     std::size_t size_ = 0;
 };

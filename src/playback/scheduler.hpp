@@ -1,0 +1,66 @@
+#pragma once
+
+#include <imvideo/imvideo.hpp>
+
+#include "clock.hpp"
+#include "media/audio.hpp"
+#include "media/input.hpp"
+#include "media/video.hpp"
+#include "packet_queue.hpp"
+
+namespace imvideo {
+
+// The worker opens the input and drives decoding. The control thread
+// releases the session after joining the worker.
+class PlaybackScheduler {
+public:
+    PlaybackScheduler(const std::string& uri, const OpenOptions& options, AudioBuffer& audio_buffer,
+                      std::atomic<bool>& stop);
+    Snapshot initial_status(bool autoplay) const;
+    bool seek(double seconds, double speed);
+    void resume();
+    // Advance one operation and return the delay in seconds until the next step.
+    double step(double speed);
+
+    bool ended = false;
+    double position = 0;
+    AvFramePtr output;
+    PlaybackStatistics stats;
+
+private:
+    struct Track {
+        PacketQueue packets;
+        AvFramePtr frame = make_av_frame();
+        enum class State { NeedPacket, Receiving, Ready, Finished };
+        State state = State::NeedPacket;
+        bool ready() const { return state == State::Ready; }
+        bool finished() const { return state == State::Finished; }
+        bool needs_input() const { return state == State::NeedPacket && packets.empty(); }
+        void clear();
+        void consume();
+        bool decode(AVCodecContext* codec, AVPacket* packet, bool eof);
+    };
+
+    double rate() const { return clock_.rate(); }
+    void change_rate(double speed);
+    bool feed_audio(double now, double queued);
+    void present(double seconds, double now);
+    double read();
+
+    MediaInput media_;
+    AudioPipeline audio_;
+    bool collect_;
+    Track video_;
+    Track sound_;
+    AvPacketPtr packet_ = make_av_packet();
+    DisplayConverter display_;
+    PlaybackClock clock_;
+    bool eof_ = false;
+    bool drained_ = false;
+    bool first_ = true;
+    PlaybackClock::Time last_display_{};
+    double discard_before_ = 0;
+    double next_audio_ = 0;
+};
+
+} // namespace imvideo

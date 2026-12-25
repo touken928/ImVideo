@@ -17,7 +17,7 @@ platform hardware decoders before falling back to software decoding, then
 exposes decoded video through a small pipeline:
 
 ```
-Source -> Player -> Frame -> Renderer -> OpenGL texture
+Path or URL -> Player -> Snapshot.frame -> Renderer -> Texture
 ```
 
 The library uses OpenGL for rendering. It does not depend on a window toolkit;
@@ -25,7 +25,8 @@ the host may use GLFW, SDL3, Qt, or another OpenGL context provider.
 
 ## Build and package
 
-Conan 2, CMake and Ninja are required:
+The package uses Conan 2, CMake and Ninja. The 0.3 recipe pins FFmpeg 9.0.2
+and builds tests with Catch2 3.16.1.
 
 ```sh
 conan profile detect --force
@@ -34,6 +35,19 @@ conan create . -s build_type=Release -b missing
 
 The recipe creates `imvideo/x.y.z`. Consumers use the normal Conan CMake flow
 and link `imvideo::imvideo` after `find_package(imvideo CONFIG REQUIRED)`.
+
+For a system build, install FFmpeg 9 development packages, pkg-config,
+OpenGL development headers and Catch2 3.16 or newer. Then run
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DIMVIDEO_BUILD_TESTS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+Add `-DIMVIDEO_TEST_EGL=ON` for the OpenGL upload test. On headless Linux
+with Mesa, run CTest with `EGL_PLATFORM=surfaceless`. The network cancellation
+test opens a temporary loopback socket.
 
 ## Code formatting
 
@@ -50,7 +64,7 @@ GitHub Actions runs the same check on every push.
 ## Build the example through the package
 
 The example deliberately consumes the packaged library rather than adding the
-source tree as a subdirectory:
+source tree as a subdirectory. Build it after creating the core package.
 
 ```sh
 cd example/implayer
@@ -61,22 +75,22 @@ cmake --build --preset conan-release
 ```
 
 Pass an HTTP(S) URL or RTSP URL in place of a local file. The example provides
-play/pause, seeking when supported, `0.5x` to `2.0x` playback controls, volume
-control, and automatic sizing. Its GLFW host is borderless; the visible title
+play/pause, seeking when supported, `0.25x` to `4.0x` playback controls, volume
+control, and aspect-preserving video scaling. Its GLFW host is borderless; the visible title
 bar, roll-up control, drag region, resize handles, and close control are
 provided by ImGui.
 
 ## Continuous integration and Windows releases
 
-Every push builds, tests, and packages the core `imvideo` library on Linux
-x86_64, macOS arm64, and Windows x86_64. Platform-specific Conan caches retain
-the compiled dependency packages between runs, so unchanged dependencies such
-as FFmpeg are not rebuilt from source for every commit.
+Every push builds, tests, and packages the core `imvideo` library on
+`ubuntu-latest` for Linux x86_64 and Windows x86_64 using Zig. Platform-specific
+Conan caches retain the compiled dependency packages between runs, so unchanged
+dependencies such as FFmpeg are not rebuilt from source for every commit.
 
 Pushing a version tag such as `vx.y.z` additionally builds the statically linked
 Windows x86_64 `implayer`, verifies that the tag matches the Conan package
-version, and publishes a ZIP plus its SHA-256 checksum in the corresponding
-GitHub Release. The executable still uses Windows system libraries, but does not
+version, and publishes `implayer-windows-x86_64.zip` in the corresponding GitHub
+Release. The executable still uses Windows system libraries, but does not
 require separately distributed FFmpeg, GLFW, or MSVC runtime DLLs.
 
 ```sh
@@ -84,60 +98,84 @@ git tag vx.y.z
 git push origin vx.y.z
 ```
 
-Update the versions in `conanfile.py` and `CMakeLists.txt` before tagging a new
-library release.
+Keep the library version in `conanfile.py`, `CMakeLists.txt` and the example recipe in sync.
 
-## API sketch
+## Playback
+
+Include `<imvideo/imvideo.hpp>` for the public API. Keep a player and renderer
+alive across UI frames. The renderer needs a current OpenGL context during
+upload and destruction.
 
 ```cpp
+#include <imvideo/imvideo.hpp>
+#include <imgui.h>
+
 imvideo::Player player;
 imvideo::Renderer renderer;
-imvideo::Options options;
-options.autoplay = true;
-options.loop = false;
-options.audio_sink = std::make_shared<ApplicationAudioSink>();
-player.open(imvideo::Source::file("movie.mp4"), options);
-player.set_speed(1.5);
 
-if (auto frame = player.frame(); frame && renderer.update(frame)) {
-    const auto texture = (ImTextureID)(intptr_t)renderer.texture();
-    ImGui::Image(texture, {
-        static_cast<float>(renderer.width()),
-        static_cast<float>(renderer.height())
-    });
+// Once, when the user chooses a file or URL
+player.open_async("movie.mp4");
+
+// In the UI loop
+const auto video = player.snapshot();
+if (video.state == imvideo::State::Error) {
+    ImGui::TextUnformatted(video.error.c_str());
+} else if (auto image = renderer.update(video.frame)) {
+    ImGui::Image((ImTextureID)image.id, {float(image.width), float(image.height)});
 }
 ```
 
-`Source` records how the input should be opened instead of inferring that choice
-again inside `Player`. Use `file()`, `url()`, or `rtsp()` at the call site:
+For a synchronous startup, `player.open("movie.mp4")` returns a success flag.
+Both opening methods accept local paths, HTTP(S) and RTSP URLs. A new open
+stops and joins the previous session first. `open_async()` runs probing and
+decoder initialization on the playback worker. Track progress through
+`snapshot().state`. A paused open starts decoding when you call `play()`.
 
-```cpp
-player.open(imvideo::Source::url("https://example.com/movie.mp4"), options);
-player.open(imvideo::Source::rtsp("rtsp://camera/live"), options);
-```
+Call controls from one thread. `seek(seconds)` waits for the demuxer and can
+block on an in-flight network read. A second thread may use `close()` to
+interrupt a synchronous open once the state reaches `Opening`.
 
-The core package does not depend on Dear ImGui. `Renderer::texture()` returns a
-`std::uintptr_t` containing the OpenGL texture name. The application converts it
-to its UI toolkit's texture type at the call site, as shown above.
+### Public API changes in 0.3
 
-`Options::collect_statistics` enables per-session decode/display CPU timings
-through `Player::statistics()` (disabled by default).
+- Pass paths and URLs directly. The player detects RTSP and selects TCP.
+- Read one `Snapshot` per UI tick. It owns the current `frame`, `error` and
+  `statistics`, together with `state`, `position`, `duration`, `speed`, `volume`,
+  `seekable`, `live`, `audio_enabled` and `audio_sample_rate`. Copying the frame
+  shares its pixels. `Frame::timestamp()` and position use seconds from the
+  start of the input.
+- Seekable inputs support 0.25x through 4x playback. Live sources stay at 1x.
+  Seeking from `Ended` leaves the player paused at the requested position.
+  Playing directly from `Ended` restarts a seekable input.
+- `Renderer::update(frame)` returns a borrowed `Texture` with `id`, `width`,
+  `height` and `aspect_ratio()`. It returns an empty view on empty input or
+  upload failure. Reusing a frame skips all GL calls. Treat the texture as
+  read-only and call `invalidate()` after context loss.
+- Audio is pull-based. Set `OpenOptions::audio_sample_rate` to your audio
+  device's sample rate (for example `48000`) and call `player.read_audio()` from
+  your audio callback. `read_audio()` is lock-free and real-time safe, applies
+  volume, zero-fills any unfilled tail frames, and returns the number of
+  interleaved stereo float32 frames read. Stop calling `read_audio()` before
+  destroying `Player`.
 
-The core package also has no audio-device dependency. Applications optionally
-implement `imvideo::AudioSink` and assign a `std::shared_ptr` to
-`Options::audio_sink`; the `implayer` example supplies `MiniaudioSink`. Leave
-`audio_sink` empty for silent previews or multi-camera RTSP walls. In that mode
-no audio decoder or resampler is created. `Player` retains the sink until its
-decode thread has stopped, and `set_volume()` forwards volume to the sink.
+### Scheduling and diagnostics
 
-Set `Options::fail_on_audio_error` to report audio decoder or device failures
-instead of falling back to silent playback; inputs without an audio stream are
-still accepted. `AudioSink::drain()` optionally emits samples held by a sink-side
-converter at end of input. Player drains its filters and waits for queued audio
-to be consumed before ending non-live playback or looping.
+The control thread publishes commands to one worker. The worker keeps one
+pending decoded frame per track. It stops reading ahead at 64 packets or a
+16 MiB payload watermark per track. An individual packet can cross that
+watermark. Audio and video share a single interruptible wait. Buffered PCM in
+the internal lock-free ring constrains presentation as frames are pulled through
+`read_audio()`. Before the first audio sample, between audio segments and after
+the audio tail, the steady clock advances video.
 
-`Player::set_speed()` accepts speeds from `0.25x` through `4.0x` for
-seekable, non-live inputs. Video presentation timing is scaled and audio is
-processed through FFmpeg's `atempo` filter so pitch is preserved. RTSP and
-non-seekable/live HTTP inputs remain fixed at `1.0x`; use
-`can_set_speed()` to decide whether to expose a speed control.
+Audio is optional. Set `OpenOptions::audio_sample_rate` to a positive rate to
+enable decoding, tempo filtering and stereo resampling. Set `fail_on_audio_error`
+to report decoder or configuration failures. Without an audio stream, video
+still plays. The worker drains buffered samples before ending or looping finite
+media. Speed changes with audio seek back to the presented position and rebuild
+the tempo filter.
+
+Enable `collect_statistics` to read `player.snapshot().statistics`. Counters cover
+decoded frames, CPU conversions and frames discarded before conversion.
+`decode_ms` and `display_ms` measure elapsed video processing time and exclude
+presentation waits and OpenGL uploads. Hardware frames are downloaded for
+CPU conversion to RGBA. A retained `Frame` stays valid after closing the player.

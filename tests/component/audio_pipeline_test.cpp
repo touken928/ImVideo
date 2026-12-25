@@ -1,4 +1,4 @@
-#include "audio_pipeline.hpp"
+#include "media/audio.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -14,23 +14,6 @@ extern "C" {
 namespace {
 
 using CodecPtr = std::unique_ptr<AVCodecContext, imvideo::AvDeleter<AVCodecContext, avcodec_free_context>>;
-
-class CollectingAudioSink final : public imvideo::AudioSink {
-public:
-    bool open(int rate, int channels) override { return rate == 48000 && channels == 2; }
-    void close() override {}
-    void write(const float* samples, std::size_t frames) override {
-        samples_.insert(samples_.end(), samples, samples + frames * 2);
-    }
-    void pause(bool) override {}
-    void flush() override { samples_.clear(); }
-    void drain() override { ++drains_; }
-    void set_volume(float) override {}
-    double clock_seconds() const noexcept override { return static_cast<double>(samples_.size() / 2) / 48000; }
-
-    std::vector<float> samples_;
-    int drains_ = 0;
-};
 
 CodecPtr audio_codec() {
     CodecPtr codec{avcodec_alloc_context3(nullptr)};
@@ -52,14 +35,26 @@ imvideo::AvFramePtr audio_frame(AVSampleFormat format, int rate, int samples) {
     return frame;
 }
 
+std::vector<float> drain_buffer(imvideo::AudioBuffer& buffer) {
+    buffer.set_playing(true);
+    std::vector<float> all;
+    std::vector<float> chunk(4096 * 2);
+    for (;;) {
+        const std::size_t read = buffer.read(chunk.data(), 4096);
+        if (read == 0) break;
+        all.insert(all.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(read * 2));
+    }
+    return all;
+}
+
 } // namespace
 
 TEST_CASE("Normal-rate audio preserves packed and planar stereo samples", "[audio][conversion]") {
     const auto format = GENERATE(AV_SAMPLE_FMT_FLT, AV_SAMPLE_FMT_FLTP);
     auto codec = audio_codec();
-    auto sink = std::make_shared<CollectingAudioSink>();
+    imvideo::AudioBuffer buffer;
     imvideo::AudioPipeline pipeline;
-    REQUIRE(pipeline.open(codec.get(), sink, 1.0F, 1.0));
+    REQUIRE(pipeline.open(codec.get(), buffer, 48000, 1.0));
     auto frame = audio_frame(format, 48000, 1024);
     std::vector<float> expected;
     for (int index = 0; index < frame->nb_samples; ++index) {
@@ -73,24 +68,41 @@ TEST_CASE("Normal-rate audio preserves packed and planar stereo samples", "[audi
     }
     REQUIRE(pipeline.consume(frame.get()));
     REQUIRE(pipeline.drain());
-    REQUIRE(sink->samples_ == expected);
-    REQUIRE(sink->drains_ == 1);
     REQUIRE_THAT(pipeline.written_seconds(), Catch::Matchers::WithinAbs(1024.0 / 48000, 1e-12));
+    REQUIRE(drain_buffer(buffer) == expected);
+    REQUIRE_THAT(pipeline.consumed_seconds(), Catch::Matchers::WithinAbs(1024.0 / 48000, 1e-12));
 }
 
-TEST_CASE("Normal-rate audio drains resampling tails without a tempo graph", "[audio][drain]") {
+TEST_CASE("Normal-rate audio resamples to target rate and drains tails", "[audio][drain]") {
     auto codec = audio_codec();
-    auto sink = std::make_shared<CollectingAudioSink>();
+    imvideo::AudioBuffer buffer;
     imvideo::AudioPipeline pipeline;
-    REQUIRE(pipeline.open(codec.get(), sink, 1.0F, 1.0));
+    REQUIRE(pipeline.open(codec.get(), buffer, 48000, 1.0));
     auto frame = audio_frame(AV_SAMPLE_FMT_FLT, 44100, 4410);
     auto* samples = reinterpret_cast<float*>(frame->data[0]);
     for (int index = 0; index < frame->nb_samples * 2; ++index) samples[index] = 0.25F;
     REQUIRE(pipeline.consume(frame.get()));
-    const auto before_drain = sink->samples_.size();
+    const auto before_drain = buffer.written_frames();
     REQUIRE(pipeline.drain());
-    REQUIRE(sink->samples_.size() > before_drain);
-    REQUIRE(sink->samples_.size() == 4800 * 2);
-    REQUIRE(sink->drains_ == 1);
+    REQUIRE(buffer.written_frames() > before_drain);
+    REQUIRE(buffer.written_frames() == 4800);
     REQUIRE_THAT(pipeline.written_seconds(), Catch::Matchers::WithinAbs(0.1, 1e-12));
+    REQUIRE(drain_buffer(buffer).size() == 4800 * 2);
+}
+
+TEST_CASE("Buffer accounting tracks only frames accepted when full", "[audio][drain]") {
+    auto codec = audio_codec();
+    imvideo::AudioBuffer buffer;
+    imvideo::AudioPipeline pipeline;
+    REQUIRE(pipeline.open(codec.get(), buffer, 48000, 1.0));
+    const std::vector<float> filler((imvideo::AudioBuffer::capacity - 128) * 2, 0.0F);
+    REQUIRE(buffer.write(filler.data(), imvideo::AudioBuffer::capacity - 128) == imvideo::AudioBuffer::capacity - 128);
+
+    auto frame = audio_frame(AV_SAMPLE_FMT_FLT, 48000, 1024);
+    std::fill_n(reinterpret_cast<float*>(frame->data[0]), 2048, 0.0F);
+    REQUIRE(pipeline.consume(frame.get()));
+    REQUIRE(pipeline.drain());
+    REQUIRE(buffer.written_frames() == imvideo::AudioBuffer::capacity);
+    REQUIRE(drain_buffer(buffer).size() == imvideo::AudioBuffer::capacity * 2);
+    REQUIRE(pipeline.consumed_seconds() == pipeline.written_seconds());
 }

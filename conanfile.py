@@ -8,7 +8,7 @@ import os
 
 class ImvideoConan(ConanFile):
     name = "imvideo"
-    version = "0.2.0"
+    version = "0.3.0"
     package_type = "library"
     license = "Apache-2.0"
     description = "A lightweight Dear ImGui video playback library"
@@ -22,10 +22,6 @@ class ImvideoConan(ConanFile):
         "ffmpeg/*:with_lzma": False,
         "ffmpeg/*:with_libiconv": False,
         "ffmpeg/*:with_freetype": False,
-        "ffmpeg/*:with_fontconfig": False,
-        "ffmpeg/*:with_fribidi": False,
-        "ffmpeg/*:with_harfbuzz": False,
-        "ffmpeg/*:with_libxml2": False,
         "ffmpeg/*:with_openjpeg": False,
         "ffmpeg/*:with_openh264": False,
         "ffmpeg/*:with_opus": False,
@@ -39,7 +35,6 @@ class ImvideoConan(ConanFile):
         "ffmpeg/*:with_libsvtav1": False,
         "ffmpeg/*:with_libaom": False,
         "ffmpeg/*:with_libdav1d": False,
-        "ffmpeg/*:with_soxr": False,
         "ffmpeg/*:disable_all_encoders": True,
     }
     exports_sources = (
@@ -47,12 +42,12 @@ class ImvideoConan(ConanFile):
     )
 
     def requirements(self):
-        self.requires("ffmpeg/7.1.5")
+        self.requires("ffmpeg/9.0.2")
 
     def build_requirements(self):
         skip_tests = self.conf.get("tools.build:skip_test", default=False, check_type=bool)
         if not skip_tests and can_run(self):
-            self.test_requires("catch2/3.8.1")
+            self.test_requires("catch2/3.16.1")
 
     def system_requirements(self):
         if self.settings.os == "Linux":
@@ -67,7 +62,6 @@ class ImvideoConan(ConanFile):
             self.options.rm_safe("fPIC")
         self.options["ffmpeg"].avdevice = False
         self.options["ffmpeg"].avfilter = True
-        self.options["ffmpeg"].postproc = False
         self.options["ffmpeg"].with_programs = False
         if self.settings.os == "Linux":
             self.options["ffmpeg"].with_libalsa = False

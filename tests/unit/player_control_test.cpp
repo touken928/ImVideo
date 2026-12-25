@@ -1,4 +1,4 @@
-#include <imvideo/player.hpp>
+#include <imvideo/imvideo.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -13,36 +13,36 @@ using Catch::Matchers::WithinAbs;
 TEST_CASE("A new player has idle defaults", "[player][control]") {
     const imvideo::Player player;
 
-    REQUIRE(player.state() == imvideo::State::Idle);
-    REQUIRE_THAT(player.position(), WithinAbs(0.0, 1e-12));
-    REQUIRE_THAT(player.duration(), WithinAbs(0.0, 1e-12));
-    REQUIRE_FALSE(player.seekable());
-    REQUIRE_FALSE(player.live());
-    REQUIRE_FALSE(player.can_set_speed());
-    REQUIRE_THAT(player.speed(), WithinAbs(1.0, 1e-12));
-    REQUIRE_THAT(player.volume(), WithinAbs(1.0F, 1e-6));
-    REQUIRE_FALSE(player.audio_enabled());
-    REQUIRE(player.error().empty());
-    REQUIRE_FALSE(player.frame());
+    REQUIRE(player.snapshot().state == imvideo::State::Idle);
+    REQUIRE_THAT(player.snapshot().position, WithinAbs(0.0, 1e-12));
+    REQUIRE_THAT(player.snapshot().duration, WithinAbs(0.0, 1e-12));
+    REQUIRE_FALSE(player.snapshot().seekable);
+    REQUIRE_FALSE(player.snapshot().live);
+    REQUIRE_THAT(player.snapshot().speed, WithinAbs(1.0, 1e-12));
+    REQUIRE_THAT(player.snapshot().volume, WithinAbs(1.0F, 1e-6));
+    REQUIRE_FALSE(player.snapshot().audio_enabled);
+    REQUIRE(player.snapshot().audio_sample_rate == 0);
+    REQUIRE(player.snapshot().error.empty());
+    REQUIRE_FALSE(player.snapshot().frame);
 }
 
 TEST_CASE("Player clamps volume to the supported range", "[player][control]") {
     imvideo::Player player;
 
     player.set_volume(-1.0F);
-    REQUIRE_THAT(player.volume(), WithinAbs(0.0F, 1e-6));
+    REQUIRE_THAT(player.snapshot().volume, WithinAbs(0.0F, 1e-6));
 
     player.set_volume(0.25F);
-    REQUIRE_THAT(player.volume(), WithinAbs(0.25F, 1e-6));
+    REQUIRE_THAT(player.snapshot().volume, WithinAbs(0.25F, 1e-6));
 
     player.set_volume(2.0F);
-    REQUIRE_THAT(player.volume(), WithinAbs(1.0F, 1e-6));
+    REQUIRE_THAT(player.snapshot().volume, WithinAbs(1.0F, 1e-6));
 
     player.set_volume(std::numeric_limits<float>::quiet_NaN());
-    REQUIRE_THAT(player.volume(), WithinAbs(0.0F, 1e-6));
+    REQUIRE_THAT(player.snapshot().volume, WithinAbs(0.0F, 1e-6));
 
     player.set_volume(std::numeric_limits<float>::infinity());
-    REQUIRE_THAT(player.volume(), WithinAbs(1.0F, 1e-6));
+    REQUIRE_THAT(player.snapshot().volume, WithinAbs(1.0F, 1e-6));
 }
 
 TEST_CASE("Playback controls are inert before a source is open", "[player][control]") {
@@ -52,37 +52,37 @@ TEST_CASE("Playback controls are inert before a source is open", "[player][contr
     player.pause();
     player.stop();
 
-    REQUIRE(player.state() == imvideo::State::Idle);
+    REQUIRE(player.snapshot().state == imvideo::State::Idle);
     REQUIRE_FALSE(player.seek(1.0));
     REQUIRE_FALSE(player.seek(std::numeric_limits<double>::quiet_NaN()));
     REQUIRE_FALSE(player.set_speed(0.25));
     REQUIRE_FALSE(player.set_speed(1.0));
     REQUIRE_FALSE(player.set_speed(4.0));
     REQUIRE_FALSE(player.set_speed(std::numeric_limits<double>::infinity()));
-    REQUIRE_THAT(player.speed(), WithinAbs(1.0, 1e-12));
+    REQUIRE_THAT(player.snapshot().speed, WithinAbs(1.0, 1e-12));
 }
 
 TEST_CASE("Opening a source preserves the current volume", "[player][control]") {
     imvideo::Player player;
     player.set_volume(0.25F);
 
-    REQUIRE_FALSE(player.open(imvideo::Source::file("")));
+    REQUIRE_FALSE(player.open(""));
 
-    REQUIRE_THAT(player.volume(), WithinAbs(0.25F, 1e-6));
+    REQUIRE_THAT(player.snapshot().volume, WithinAbs(0.25F, 1e-6));
 }
 
-TEST_CASE("error() returns an owning string", "[player][error]") {
-    static_assert(std::is_same_v<decltype(std::declval<const imvideo::Player&>().error()), std::string>);
+TEST_CASE("Snapshots own their error message", "[player][error]") {
+    static_assert(std::is_same_v<decltype(std::declval<const imvideo::Player&>().snapshot().error), std::string>);
 
     imvideo::Player player;
-    REQUIRE_FALSE(player.open(imvideo::Source::file("")));
-    const std::string saved = player.error();
+    REQUIRE_FALSE(player.open(""));
+    const auto saved = player.snapshot();
 
     player.close();
 
-    REQUIRE(player.state() == imvideo::State::Idle);
-    REQUIRE(player.error().empty());
-    REQUIRE(saved.find("empty") != std::string::npos);
+    REQUIRE(player.snapshot().state == imvideo::State::Idle);
+    REQUIRE(player.snapshot().error.empty());
+    REQUIRE(saved.error.find("empty") != std::string::npos);
 }
 
 TEST_CASE("An idle player can be moved", "[player][control]") {
@@ -91,6 +91,10 @@ TEST_CASE("An idle player can be moved", "[player][control]") {
 
     imvideo::Player moved = std::move(original);
 
-    REQUIRE(moved.state() == imvideo::State::Idle);
-    REQUIRE_THAT(moved.volume(), WithinAbs(0.4F, 1e-6));
+    REQUIRE(moved.snapshot().state == imvideo::State::Idle);
+    REQUIRE_THAT(moved.snapshot().volume, WithinAbs(0.4F, 1e-6));
+
+    float samples[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+    REQUIRE(original.read_audio(samples, 4) == 0);
+    for (const float value : samples) REQUIRE(value == 0.0F);
 }

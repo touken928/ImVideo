@@ -78,7 +78,7 @@ jobs:
             : > "$zig_sysinc/sys/sysctl.h"
             inc_flags="-idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include -idirafter $zig_sysinc"
             link_flags="-L/usr/lib/x86_64-linux-gnu -Wl,--allow-shlib-undefined"
-            extra_conf='tools.cmake.cmaketoolchain:extra_variables={"CMAKE_LIBRARY_PATH":"/usr/lib/x86_64-linux-gnu","CMAKE_LIBRARY_ARCHITECTURE":"x86_64-linux-gnu"}'
+            extra_conf='tools.cmake.cmaketoolchain:extra_variables={"CMAKE_LIBRARY_PATH":"/usr/lib/x86_64-linux-gnu","CMAKE_LIBRARY_ARCHITECTURE":"x86_64-linux-gnu","IMVIDEO_TEST_EGL":true}'
             for pair in "cc:cc" "cxx:c++"; do
               cat > "$zig_bin/${pair%%:*}" <<EOF
           #!/usr/bin/env bash
@@ -131,6 +131,9 @@ jobs:
             conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-
 
       - name: Build, test, and package imvideo
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: >-
           conan create . -pr:b default -pr:h zig
           --options "*:shared=False" --build=missing ${{ matrix.conan_args }}

@@ -1,23 +1,56 @@
-#include <imvideo/player.hpp>
-#include <imvideo/renderer.hpp>
+#include <imvideo/imvideo.hpp>
 
-#include "miniaudio_sink.hpp"
-
+#define MINIAUDIO_IMPLEMENTATION
+#if defined(_WIN32)
+#define NOMINMAX
+#endif
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <miniaudio.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <memory>
-#include <string_view>
-#include <thread>
 
 namespace {
+
+class AudioOutput {
+public:
+    explicit AudioOutput(imvideo::Player& player) {
+        auto config = ma_device_config_init(ma_device_type_playback);
+        config.playback.format = ma_format_f32;
+        config.playback.channels = 2;
+        config.dataCallback = [](ma_device* device, void* output, const void*, ma_uint32 frames) {
+            static_cast<imvideo::Player*>(device->pUserData)->read_audio(static_cast<float*>(output), frames);
+        };
+        config.pUserData = &player;
+        if (ma_device_init(nullptr, &config, &device_) == MA_SUCCESS) {
+            if (ma_device_start(&device_) == MA_SUCCESS) {
+                sample_rate_ = static_cast<int>(device_.sampleRate);
+                started_ = true;
+            } else {
+                ma_device_uninit(&device_);
+            }
+        }
+    }
+
+    ~AudioOutput() {
+        if (started_) ma_device_uninit(&device_);
+    }
+
+    AudioOutput(const AudioOutput&) = delete;
+    AudioOutput& operator=(const AudioOutput&) = delete;
+
+    [[nodiscard]] int sample_rate() const noexcept { return sample_rate_; }
+
+private:
+    ma_device device_{};
+    int sample_rate_ = 0;
+    bool started_ = false;
+};
 
 enum ResizeEdge : unsigned {
     ResizeNone = 0,
@@ -177,22 +210,22 @@ void update_window_chrome(GLFWwindow* window, WindowChromeState& state) {
     glfwSetWindowPos(window, screen_x - state.cursor_offset_x, screen_y - state.cursor_offset_y);
 }
 
-void draw_controls(imvideo::Player& player, bool& seeking, float& seek_position) {
+void draw_controls(imvideo::Player& player, const imvideo::Snapshot& status, bool& seeking, float& seek_position) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {6.0F, 4.0F});
-    const bool playing = player.state() == imvideo::State::Playing;
+    const bool playing = status.state == imvideo::State::Playing;
     if (ImGui::Button(playing ? "Pause" : "Play", {54.0F, 0.0F})) playing ? player.pause() : player.play();
 
     ImGui::SameLine();
-    static constexpr double rates[] = {0.5, 1.0, 1.5, 2.0};
-    static constexpr const char* labels[] = {"0.5x", "1.0x", "1.5x", "2.0x"};
+    static constexpr double rates[] = {0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0};
+    static constexpr const char* labels[] = {"0.25x", "0.5x", "1.0x", "1.5x", "2.0x", "3.0x", "4.0x"};
     int selected = 0;
-    const double current_rate = player.speed();
-    for (int index = 1; index < 4; ++index)
+    const double current_rate = status.speed;
+    for (int index = 1; index < IM_ARRAYSIZE(rates); ++index)
         if (std::abs(rates[index] - current_rate) < std::abs(rates[selected] - current_rate)) selected = index;
-    const bool rate_supported = player.can_set_speed();
+    const bool rate_supported = status.seekable;
     ImGui::BeginDisabled(!rate_supported);
     ImGui::SetNextItemWidth(64.0F);
-    if (ImGui::Combo("##speed", &selected, labels, 4)) player.set_speed(rates[selected]);
+    if (ImGui::Combo("##speed", &selected, labels, IM_ARRAYSIZE(labels))) player.set_speed(rates[selected]);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip(rate_supported ? "Playback speed"
@@ -200,23 +233,22 @@ void draw_controls(imvideo::Player& player, bool& seeking, float& seek_position)
     }
 
     ImGui::SameLine();
-    float volume_percent = player.volume() * 100.0F;
+    float volume_percent = status.volume * 100.0F;
     ImGui::SetNextItemWidth(96.0F);
     if (ImGui::SliderFloat("##volume", &volume_percent, 0.0F, 100.0F, "Vol %.0f%%"))
         player.set_volume(volume_percent / 100.0F);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Volume");
 
-    if (player.seekable()) {
+    if (status.seekable) {
         ImGui::SameLine();
-        const float duration = static_cast<float>(player.duration());
-        if (!seeking) seek_position = static_cast<float>(player.position());
+        const float duration = static_cast<float>(status.duration);
+        if (!seeking) seek_position = static_cast<float>(status.position);
         char position_format[48]{};
         std::snprintf(position_format, sizeof(position_format), "%%.1f / %.1f s", duration);
         ImGui::SetNextItemWidth(-1.0F);
         const bool edited = ImGui::SliderFloat("##position", &seek_position, 0.0F, duration, position_format);
         const bool still_seeking = ImGui::IsItemActive();
-        // One seek when the drag ends. Seeking on every tick aborts the HTTP read and
-        // leaves the demuxer on a partial file.
+        // Commit once on release because network seeks can block.
         if ((seeking && !still_seeking) || (edited && !still_seeking)) player.seek(seek_position);
         seeking = still_seeking;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Playback position");
@@ -256,20 +288,11 @@ int main(int argc, char** argv) {
     ImGui_ImplOpenGL3_Init("#version 150");
 
     imvideo::Player player;
+    AudioOutput audio(player);
     imvideo::Renderer renderer;
-    auto audio_sink = std::make_shared<MiniaudioSink>();
-    const auto argument = std::string_view(argv[1]);
-    const auto source = argument.rfind("rtsp://", 0) == 0
-                            ? imvideo::Source::rtsp(argv[1])
-                            : (argument.find("://") != std::string_view::npos ? imvideo::Source::url(argv[1])
-                                                                              : imvideo::Source::file(argv[1]));
-    imvideo::Options options;
-    options.audio_sink = audio_sink;
-    std::atomic<bool> open_done{false};
-    std::thread open_thread([&] {
-        player.open(source, options);
-        open_done = true;
-    });
+    imvideo::OpenOptions options;
+    options.audio_sample_rate = audio.sample_rate();
+    player.open_async(argv[1], options);
 
     bool player_window_open = true;
     bool seeking = false;
@@ -277,15 +300,11 @@ int main(int argc, char** argv) {
     WindowChromeState window_chrome;
     while (player_window_open && !glfwWindowShouldClose(window)) {
         glfwPollEvents();
-        if (open_done && open_thread.joinable()) open_thread.join();
-        const bool opened = !open_thread.joinable();
-        if (opened && glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
+        if (glfwGetWindowAttrib(window, GLFW_ICONIFIED)) {
             glfwWaitEvents();
             continue;
         }
-        if (opened) {
-            if (const auto frame = player.frame()) renderer.update(frame);
-        }
+        const auto status = player.snapshot();
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -296,32 +315,28 @@ int main(int argc, char** argv) {
         constexpr ImGuiWindowFlags window_flags =
             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
         const bool show_player = ImGui::Begin("implayer", &player_window_open, window_flags);
-        if (opened) update_window_chrome(window, window_chrome);
+        update_window_chrome(window, window_chrome);
 
         if (show_player) {
-            if (!opened) {
-                ImGui::TextUnformatted(player.state() == imvideo::State::Error ? player.error().c_str()
-                                                                               : "Opening video...");
+            if (status.state == imvideo::State::Error) {
+                ImGui::TextWrapped("%s", status.error.c_str());
+            } else if (status.state == imvideo::State::Opening) {
+                ImGui::TextUnformatted("Opening video...");
             } else {
-                draw_controls(player, seeking, seek_position);
-                if (renderer.texture() != 0) {
+                draw_controls(player, status, seeking, seek_position);
+                if (const auto texture = renderer.update(status.frame)) {
                     const ImVec2 available = ImGui::GetContentRegionAvail();
-                    const float aspect = renderer.width() > 0 && renderer.height() > 0
-                                             ? static_cast<float>(renderer.width()) / renderer.height()
-                                             : 1.0F;
-                    const float width = std::min(std::max(0.0F, available.x), std::max(0.0F, available.y) * aspect);
+                    const float aspect = texture.aspect_ratio();
+                    const float width = std::min(available.x, available.y * aspect);
                     const float height = width / aspect;
-                    const auto texture = (ImTextureID)(intptr_t)renderer.texture();
-                    if (width > 0.0F && height > 0.0F) {
+                    if (width > 0 && height > 0) {
                         const ImVec2 origin = ImGui::GetCursorScreenPos();
                         ImGui::SetCursorScreenPos(
                             {origin.x + (available.x - width) * 0.5F, origin.y + (available.y - height) * 0.5F});
-                        ImGui::Image(texture, {width, height});
+                        ImGui::Image((ImTextureID)texture.id, {width, height});
                     }
-                } else if (player.state() == imvideo::State::Error) {
-                    ImGui::TextWrapped("%s", player.error().data());
-                } else {
-                    ImGui::TextUnformatted("Opening video...");
+                } else if (status.frame) {
+                    ImGui::TextUnformatted("Video texture upload failed");
                 }
             }
         }
@@ -338,10 +353,6 @@ int main(int argc, char** argv) {
         glfwSwapBuffers(window);
     }
 
-    if (open_thread.joinable()) {
-        if (!open_done) player.close();
-        open_thread.join();
-    }
     player.close();
     renderer = {};
     ImGui_ImplOpenGL3_Shutdown();

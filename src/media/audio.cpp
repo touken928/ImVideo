@@ -1,4 +1,4 @@
-#include "audio_pipeline.hpp"
+#include "audio.hpp"
 
 #include <charconv>
 #include <cstdio>
@@ -18,41 +18,42 @@ namespace imvideo {
 
 AudioPipeline::~AudioPipeline() { close(); }
 
-bool AudioPipeline::open(AVCodecContext* codec, const std::shared_ptr<AudioSink>& sink, float volume, double rate) {
+bool AudioPipeline::open(AVCodecContext* codec, AudioBuffer& buffer, int sample_rate, double rate) {
     close();
-    if (!codec || !sink) return false;
+    if (!codec || sample_rate <= 0) return false;
     codec_ = codec;
-    sink_ = sink;
-    output_rate_ = codec->sample_rate > 0 ? static_cast<std::uint32_t>(codec->sample_rate) : 48000U;
-    if (!configure_filter(rate) || !sink_->open(static_cast<int>(output_rate_), static_cast<int>(output_channels_))) {
+    output_rate_ = static_cast<std::uint32_t>(sample_rate);
+    if (!configure_filter(rate)) {
         close();
         return false;
     }
-    opened_ = true;
-    sink_->set_volume(volume);
+    buffer.allocate();
+    buffer.flush();
+    buffer_ = &buffer;
     return true;
 }
 
 void AudioPipeline::close() {
-    if (opened_ && sink_) sink_->close();
-    opened_ = false;
-    release_processing();
-    sink_.reset();
+    if (buffer_) buffer_->flush();
+    reset_resampler();
+    avfilter_graph_free(&graph_);
+    source_ = nullptr;
+    sink_filter_ = nullptr;
+    filtered_.reset();
+    output_rate_ = 0;
+    buffer_ = nullptr;
     codec_ = nullptr;
-    applied_rate_ = 1.0;
-    written_frames_ = 0;
 }
 
 bool AudioPipeline::reset_tempo(double rate) {
     if (!configure_filter(rate)) return false;
     reset_resampler();
-    if (opened_ && sink_) sink_->flush();
-    written_frames_ = 0;
+    if (buffer_) buffer_->flush();
     return true;
 }
 
 bool AudioPipeline::consume(AVFrame* decoded) {
-    if (!opened_ || !decoded) return false;
+    if (!buffer_ || !decoded) return false;
     if (!source_) return write_frame(decoded);
     if (av_buffersrc_add_frame_flags(source_, decoded, AV_BUFFERSRC_FLAG_KEEP_REF) < 0) return false;
     return receive_filtered();
@@ -70,7 +71,7 @@ bool AudioPipeline::receive_filtered() {
 }
 
 bool AudioPipeline::drain() {
-    if (!opened_) return true;
+    if (!buffer_) return true;
     if (source_) {
         const int sent = av_buffersrc_add_frame_flags(source_, nullptr, 0);
         if (sent < 0 && sent != AVERROR_EOF) return false;
@@ -86,21 +87,7 @@ bool AudioPipeline::drain() {
             write_samples(samples_.data(), static_cast<std::size_t>(produced));
         }
     }
-    sink_->drain();
     return true;
-}
-
-void AudioPipeline::set_volume(float volume) {
-    if (opened_ && sink_) sink_->set_volume(volume);
-}
-
-void AudioPipeline::release_processing() {
-    reset_resampler();
-    avfilter_graph_free(&graph_);
-    source_ = nullptr;
-    sink_filter_ = nullptr;
-    filtered_.reset();
-    output_rate_ = 0;
 }
 
 bool AudioPipeline::configure_filter(double rate) {
@@ -110,10 +97,7 @@ bool AudioPipeline::configure_filter(double rate) {
     if (!codec_) return false;
 
     // No graph or extra AVFrame references are needed at the normal rate.
-    if (rate == 1.0) {
-        applied_rate_ = rate;
-        return true;
-    }
+    if (rate == 1.0) return true;
     if (!filtered_) filtered_ = make_av_frame();
     if (!filtered_) return false;
 
@@ -154,7 +138,6 @@ bool AudioPipeline::configure_filter(double rate) {
     graph_ = graph.release();
     source_ = source;
     sink_filter_ = sink;
-    applied_rate_ = rate;
     return true;
 }
 
@@ -206,7 +189,7 @@ bool AudioPipeline::configure_resampler(const AVFrame* frame) {
 }
 
 bool AudioPipeline::write_frame(const AVFrame* frame) {
-    if (!frame || !sink_ || frame->nb_samples < 0) return false;
+    if (!frame || !buffer_ || frame->nb_samples < 0) return false;
     const AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
     if (frame->format == AV_SAMPLE_FMT_FLT && frame->sample_rate == static_cast<int>(output_rate_) &&
         av_channel_layout_compare(&frame->ch_layout, &stereo) == 0 && !resampler_) {
@@ -228,9 +211,8 @@ bool AudioPipeline::write_frame(const AVFrame* frame) {
 }
 
 void AudioPipeline::write_samples(const float* samples, std::size_t frames) {
-    if (frames == 0) return;
-    sink_->write(samples, frames);
-    written_frames_ += frames;
+    if (frames == 0 || !buffer_) return;
+    buffer_->write(samples, frames);
 }
 
 } // namespace imvideo
