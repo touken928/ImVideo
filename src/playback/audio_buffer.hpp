@@ -23,7 +23,7 @@ public:
     }
 
     // Producer-only. Writes up to `frames` interleaved stereo float32 frames.
-    std::size_t write(const float* samples, std::size_t frames) noexcept {
+    std::size_t write(const float *samples, std::size_t frames) noexcept {
         if (!storage_ || !samples || frames == 0) return 0;
         const std::uint64_t w = write_index_.load(std::memory_order_relaxed);
         const std::uint64_t r = read_index_.load(std::memory_order_acquire);
@@ -60,13 +60,17 @@ public:
         return r > epoch ? r - epoch : 0;
     }
 
-    void set_playing(bool playing) noexcept { playing_.store(playing, std::memory_order_release); }
-    void set_volume(float volume) noexcept { volume_.store(volume, std::memory_order_release); }
+    void set_playing(bool playing) noexcept {
+        playing_.store(playing, std::memory_order_release);
+    }
+    void set_volume(float volume) noexcept {
+        volume_.store(volume, std::memory_order_release);
+    }
 
     // Consumer-only (real-time safe, lock-free).
     // Reads up to `frames` stereo float32 frames with volume applied and
     // zero-fills any remaining frames. Returns the number of frames read.
-    std::size_t read(float* samples, std::size_t frames) noexcept {
+    std::size_t read(float *samples, std::size_t frames) noexcept {
         if (!samples || frames == 0) return 0;
         if (!playing_.load(std::memory_order_acquire)) {
             advance_discard();
@@ -83,12 +87,14 @@ public:
         if (count > 0) {
             const std::size_t offset = static_cast<std::size_t>(r & mask);
             const std::size_t first = std::min(count, capacity - offset);
-            const float* src1 = storage_.get() + offset * channels;
-            for (std::size_t i = 0; i < first * channels; ++i) samples[i] = src1[i] * gain;
+            const float *src1 = storage_.get() + offset * channels;
+            for (std::size_t i = 0; i < first * channels; ++i)
+                samples[i] = src1[i] * gain;
             if (count > first) {
-                const float* src2 = storage_.get();
-                float* dst2 = samples + first * channels;
-                for (std::size_t i = 0; i < (count - first) * channels; ++i) dst2[i] = src2[i] * gain;
+                const float *src2 = storage_.get();
+                float *dst2 = samples + first * channels;
+                for (std::size_t i = 0; i < (count - first) * channels; ++i)
+                    dst2[i] = src2[i] * gain;
             }
             read_index_.store(r + count, std::memory_order_release);
         }

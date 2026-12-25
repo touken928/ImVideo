@@ -50,7 +50,7 @@ TEST_CASE("Packet read-ahead preserves FIFO order across wraparound and rejects 
 TEST_CASE("Clearing read-ahead releases payloads and permits a new seek generation", "[packet][queue]") {
     imvideo::PacketQueue queue;
     auto packet = packet_with_value(7);
-    AVBufferRef* observer = av_buffer_ref(packet->buf);
+    AVBufferRef *observer = av_buffer_ref(packet->buf);
     REQUIRE(observer);
     REQUIRE(queue.push(packet.get()));
     const int retained = av_buffer_get_ref_count(observer);

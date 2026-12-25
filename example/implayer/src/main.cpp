@@ -1,4 +1,4 @@
-#include <imvideo/imvideo.hpp>
+#include <imvideo.hpp>
 
 #define MINIAUDIO_IMPLEMENTATION
 #if defined(_WIN32)
@@ -19,12 +19,12 @@ namespace {
 
 class AudioOutput {
 public:
-    explicit AudioOutput(imvideo::Player& player) {
+    explicit AudioOutput(imvideo::Player &player) {
         auto config = ma_device_config_init(ma_device_type_playback);
         config.playback.format = ma_format_f32;
         config.playback.channels = 2;
-        config.dataCallback = [](ma_device* device, void* output, const void*, ma_uint32 frames) {
-            static_cast<imvideo::Player*>(device->pUserData)->read_audio(static_cast<float*>(output), frames);
+        config.dataCallback = [](ma_device *device, void *output, const void *, ma_uint32 frames) {
+            static_cast<imvideo::Player *>(device->pUserData)->read_audio(static_cast<float *>(output), frames);
         };
         config.pUserData = &player;
         if (ma_device_init(nullptr, &config, &device_) == MA_SUCCESS) {
@@ -41,10 +41,12 @@ public:
         if (started_) ma_device_uninit(&device_);
     }
 
-    AudioOutput(const AudioOutput&) = delete;
-    AudioOutput& operator=(const AudioOutput&) = delete;
+    AudioOutput(const AudioOutput &) = delete;
+    AudioOutput &operator=(const AudioOutput &) = delete;
 
-    [[nodiscard]] int sample_rate() const noexcept { return sample_rate_; }
+    [[nodiscard]] int sample_rate() const noexcept {
+        return sample_rate_;
+    }
 
 private:
     ma_device device_{};
@@ -77,7 +79,7 @@ struct WindowChromeState {
     int expanded_height = 720;
 };
 
-void get_screen_cursor_position(GLFWwindow* window, int& screen_x, int& screen_y) {
+void get_screen_cursor_position(GLFWwindow *window, int &screen_x, int &screen_y) {
     int window_x = 0;
     int window_y = 0;
     double cursor_x = 0.0;
@@ -88,7 +90,7 @@ void get_screen_cursor_position(GLFWwindow* window, int& screen_x, int& screen_y
     screen_y = window_y + static_cast<int>(std::lround(cursor_y));
 }
 
-unsigned hovered_resize_edges(const ImVec2& window_position, const ImVec2& window_size) {
+unsigned hovered_resize_edges(const ImVec2 &window_position, const ImVec2 &window_size) {
     constexpr float grip_size = 6.0F;
     const ImVec2 mouse = ImGui::GetMousePos();
     const ImVec2 window_max = {window_position.x + window_size.x, window_position.y + window_size.y};
@@ -114,8 +116,8 @@ void set_resize_cursor(unsigned edges) {
     }
 }
 
-bool update_window_resize(GLFWwindow* window, WindowChromeState& state, const ImVec2& window_position,
-                          const ImVec2& window_size) {
+bool update_window_resize(GLFWwindow *window, WindowChromeState &state, const ImVec2 &window_position,
+                          const ImVec2 &window_size) {
     constexpr int minimum_width = 480;
     constexpr int minimum_height = 270;
     const unsigned hovered_edges = hovered_resize_edges(window_position, window_size);
@@ -167,7 +169,7 @@ bool update_window_resize(GLFWwindow* window, WindowChromeState& state, const Im
     return true;
 }
 
-void update_window_chrome(GLFWwindow* window, WindowChromeState& state) {
+void update_window_chrome(GLFWwindow *window, WindowChromeState &state) {
     const ImVec2 window_position = ImGui::GetWindowPos();
     const ImVec2 window_size = ImGui::GetWindowSize();
     const float title_bar_height = ImGui::GetFrameHeight();
@@ -210,14 +212,14 @@ void update_window_chrome(GLFWwindow* window, WindowChromeState& state) {
     glfwSetWindowPos(window, screen_x - state.cursor_offset_x, screen_y - state.cursor_offset_y);
 }
 
-void draw_controls(imvideo::Player& player, const imvideo::Snapshot& status, bool& seeking, float& seek_position) {
+void draw_controls(imvideo::Player &player, const imvideo::Snapshot &status, bool &seeking, float &seek_position) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {6.0F, 4.0F});
     const bool playing = status.state == imvideo::State::Playing;
     if (ImGui::Button(playing ? "Pause" : "Play", {54.0F, 0.0F})) playing ? player.pause() : player.play();
 
     ImGui::SameLine();
     static constexpr double rates[] = {0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0};
-    static constexpr const char* labels[] = {"0.25x", "0.5x", "1.0x", "1.5x", "2.0x", "3.0x", "4.0x"};
+    static constexpr const char *labels[] = {"0.25x", "0.5x", "1.0x", "1.5x", "2.0x", "3.0x", "4.0x"};
     int selected = 0;
     const double current_rate = status.speed;
     for (int index = 1; index < IM_ARRAYSIZE(rates); ++index)
@@ -258,7 +260,7 @@ void draw_controls(imvideo::Player& player, const imvideo::Snapshot& status, boo
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: implayer <file-or-url>\n");
         return 2;
@@ -271,7 +273,7 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
 #endif
-    GLFWwindow* window = glfwCreateWindow(1280, 720, "implayer", nullptr, nullptr);
+    GLFWwindow *window = glfwCreateWindow(1280, 720, "implayer", nullptr, nullptr);
     if (!window) {
         glfwTerminate();
         return 1;
@@ -309,7 +311,7 @@ int main(int argc, char** argv) {
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        const ImGuiViewport *viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(viewport->WorkPos);
         ImGui::SetNextWindowSize(viewport->WorkSize);
         constexpr ImGuiWindowFlags window_flags =

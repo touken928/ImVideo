@@ -1,4 +1,4 @@
-#include <imvideo/imvideo.hpp>
+#include <imvideo.hpp>
 
 #include "media/video.hpp"
 #include "playback/scheduler.hpp"
@@ -28,7 +28,9 @@ struct Player::Impl {
     bool seek_ok = false;
     bool resume = false;
 
-    ~Impl() { close(); }
+    ~Impl() {
+        close();
+    }
 
     void close() {
         audio_buffer.set_playing(false);
@@ -55,7 +57,7 @@ struct Player::Impl {
         status.state = State::Opening;
         try {
             worker = std::thread(&Impl::run, this, std::move(uri), std::move(options));
-        } catch (const std::exception& ex) {
+        } catch (const std::exception &ex) {
             status.error = ex.what();
             status.state = State::Error;
         }
@@ -81,7 +83,7 @@ struct Player::Impl {
             }
             changed.notify_all();
             drive(*session, options.loop);
-        } catch (const std::exception& ex) {
+        } catch (const std::exception &ex) {
             std::lock_guard lock(mutex);
             if (stop) return;
             status.error = ex.what();
@@ -89,7 +91,7 @@ struct Player::Impl {
         }
     }
 
-    void drive(PlaybackScheduler& playback, bool loop) {
+    void drive(PlaybackScheduler &playback, bool loop) {
         std::unique_lock lock(mutex);
         for (;;) {
             changed.wait(lock, [&] { return stop || target || status.state == State::Playing; });
@@ -139,10 +141,11 @@ struct Player::Impl {
     }
 };
 
-Player::Player() : impl_(std::make_unique<Impl>()) {}
+Player::Player() : impl_(std::make_unique<Impl>()) {
+}
 Player::~Player() = default;
-Player::Player(Player&&) noexcept = default;
-Player& Player::operator=(Player&&) noexcept = default;
+Player::Player(Player &&) noexcept = default;
+Player &Player::operator=(Player &&) noexcept = default;
 bool Player::open(std::string uri, OpenOptions options) {
     impl_->start(std::move(uri), std::move(options));
     std::unique_lock lock(impl_->mutex);
@@ -150,9 +153,13 @@ bool Player::open(std::string uri, OpenOptions options) {
     return !impl_->stop && impl_->status.state != State::Error;
 }
 
-void Player::open_async(std::string uri, OpenOptions options) { impl_->start(std::move(uri), std::move(options)); }
+void Player::open_async(std::string uri, OpenOptions options) {
+    impl_->start(std::move(uri), std::move(options));
+}
 
-void Player::close() { impl_->close(); }
+void Player::close() {
+    impl_->close();
+}
 
 void Player::play() {
     std::unique_lock lock(impl_->mutex);
@@ -177,7 +184,7 @@ void Player::stop() {
 bool Player::seek(double seconds) {
     if (!std::isfinite(seconds)) return false;
     std::unique_lock lock(impl_->mutex);
-    const auto& state = impl_->status;
+    const auto &state = impl_->status;
     if (!state.seekable || state.state == State::Error || impl_->stop) return false;
     impl_->target = std::clamp(seconds, 0.0, std::max(0.0, state.duration));
     impl_->changed.notify_all();
@@ -201,7 +208,7 @@ void Player::set_volume(float volume) {
     impl_->status.volume = clamped;
 }
 
-std::size_t Player::read_audio(float* samples, std::size_t frames) noexcept {
+std::size_t Player::read_audio(float *samples, std::size_t frames) noexcept {
     if (!impl_) {
         if (samples && frames > 0) std::fill_n(samples, frames * AudioBuffer::channels, 0.0F);
         return 0;

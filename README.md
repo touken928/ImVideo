@@ -102,12 +102,12 @@ Keep the library version in `conanfile.py`, `CMakeLists.txt` and the example rec
 
 ## Playback
 
-Include `<imvideo/imvideo.hpp>` for the public API. Keep a player and renderer
+Include `<imvideo.hpp>` for the public API. Keep a player and renderer
 alive across UI frames. The renderer needs a current OpenGL context during
 upload and destruction.
 
 ```cpp
-#include <imvideo/imvideo.hpp>
+#include <imvideo.hpp>
 #include <imgui.h>
 
 imvideo::Player player;

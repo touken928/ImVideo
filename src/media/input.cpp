@@ -26,12 +26,12 @@ constexpr auto hardware_candidates() noexcept {
 #endif
 }
 
-AVPixelFormat choose_hardware_format(AVCodecContext* context, const AVPixelFormat* formats) {
-    const auto* preferred = static_cast<const AVPixelFormat*>(context->opaque);
+AVPixelFormat choose_hardware_format(AVCodecContext *context, const AVPixelFormat *formats) {
+    const auto *preferred = static_cast<const AVPixelFormat *>(context->opaque);
     AVPixelFormat software = AV_PIX_FMT_NONE;
-    for (auto* current = formats; *current != AV_PIX_FMT_NONE; ++current) {
+    for (auto *current = formats; *current != AV_PIX_FMT_NONE; ++current) {
         if (preferred && *current == *preferred) return *current;
-        const auto* desc = av_pix_fmt_desc_get(*current);
+        const auto *desc = av_pix_fmt_desc_get(*current);
         if (software == AV_PIX_FMT_NONE && desc && !(desc->flags & AV_PIX_FMT_FLAG_HWACCEL)) software = *current;
     }
     return software;
@@ -39,15 +39,15 @@ AVPixelFormat choose_hardware_format(AVCodecContext* context, const AVPixelForma
 
 } // namespace
 
-MediaInput::MediaInput(const std::string& uri, std::atomic<bool>& stop) {
+MediaInput::MediaInput(const std::string &uri, std::atomic<bool> &stop) {
     if (uri.empty()) throw std::runtime_error("source URI is empty");
     const bool rtsp = av_stristart(uri.c_str(), "rtsp://", nullptr) || av_stristart(uri.c_str(), "rtsps://", nullptr);
     const bool http = av_stristart(uri.c_str(), "http://", nullptr) || av_stristart(uri.c_str(), "https://", nullptr);
-    AVFormatContext* input = avformat_alloc_context();
+    AVFormatContext *input = avformat_alloc_context();
     if (!input) throw std::bad_alloc();
-    input->interrupt_callback = {[](void* flag) { return static_cast<std::atomic<bool>*>(flag)->load() ? 1 : 0; },
+    input->interrupt_callback = {[](void *flag) { return static_cast<std::atomic<bool> *>(flag)->load() ? 1 : 0; },
                                  &stop};
-    AVDictionary* options = nullptr;
+    AVDictionary *options = nullptr;
     if (rtsp) av_dict_set(&options, "rtsp_transport", "tcp", 0);
     const int result = avformat_open_input(&input, uri.c_str(), nullptr, &options);
     av_dict_free(&options);
@@ -61,7 +61,7 @@ MediaInput::MediaInput(const std::string& uri, std::atomic<bool>& stop) {
 
     if (input->start_time != AV_NOPTS_VALUE)
         start_time_ = static_cast<double>(input->start_time) / AV_TIME_BASE;
-    else if (const auto* stream = video_av_stream(); stream->start_time != AV_NOPTS_VALUE)
+    else if (const auto *stream = video_av_stream(); stream->start_time != AV_NOPTS_VALUE)
         start_time_ = stream->start_time * av_q2d(stream->time_base);
     if (input->duration != AV_NOPTS_VALUE) duration_ = static_cast<double>(input->duration) / AV_TIME_BASE;
     live_ = rtsp || (http && duration_ <= 0);
@@ -89,15 +89,15 @@ bool MediaInput::seek(double seconds) {
     return true;
 }
 
-double MediaInput::timestamp(const AVFrame& frame, int stream, double fallback) const noexcept {
+double MediaInput::timestamp(const AVFrame &frame, int stream, double fallback) const noexcept {
     if (frame.best_effort_timestamp == AV_NOPTS_VALUE) return fallback;
     const double seconds = frame.best_effort_timestamp * av_q2d(format_->streams[stream]->time_base);
     return std::max(0.0, seconds - start_time_);
 }
 
 MediaInput::CodecPtr MediaInput::open_decoder(int index, bool hardware) {
-    const auto* params = format_->streams[index]->codecpar;
-    const auto* codec = avcodec_find_decoder(params->codec_id);
+    const auto *params = format_->streams[index]->codecpar;
+    const auto *codec = avcodec_find_decoder(params->codec_id);
     if (!codec) throw std::runtime_error("decoder is unavailable");
     CodecPtr context{avcodec_alloc_context3(codec)};
     if (!context) throw std::bad_alloc();
@@ -109,13 +109,13 @@ MediaInput::CodecPtr MediaInput::open_decoder(int index, bool hardware) {
     return context;
 }
 
-void MediaInput::configure_hardware(const AVCodec* codec, AVCodecContext* context) {
+void MediaInput::configure_hardware(const AVCodec *codec, AVCodecContext *context) {
     for (const auto type : hardware_candidates()) {
         for (int i = 0;; ++i) {
-            const AVCodecHWConfig* config = avcodec_get_hw_config(codec, i);
+            const AVCodecHWConfig *config = avcodec_get_hw_config(codec, i);
             if (!config) break;
             if (config->device_type != type || !(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) continue;
-            AVBufferRef* device = nullptr;
+            AVBufferRef *device = nullptr;
             if (av_hwdevice_ctx_create(&device, type, nullptr, nullptr, 0) < 0) continue;
             hardware_format_ = config->pix_fmt;
             context->opaque = &hardware_format_;

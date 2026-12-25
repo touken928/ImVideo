@@ -1,4 +1,4 @@
-#include <imvideo/imvideo.hpp>
+#include <imvideo.hpp>
 
 #include "media/video.hpp"
 
@@ -48,7 +48,7 @@ extern "C" void glBindBuffer(GLenum, GLuint);
 namespace imvideo {
 namespace {
 #if defined(_WIN32)
-using BindBufferProc = void(APIENTRY*)(GLenum, GLuint);
+using BindBufferProc = void(APIENTRY *)(GLenum, GLuint);
 #else
 using BindBufferProc = void (*)(GLenum, GLuint);
 #endif
@@ -102,8 +102,8 @@ public:
         bind_buffer_(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(buffer_));
     }
 
-    PixelUnpackState(const PixelUnpackState&) = delete;
-    PixelUnpackState& operator=(const PixelUnpackState&) = delete;
+    PixelUnpackState(const PixelUnpackState &) = delete;
+    PixelUnpackState &operator=(const PixelUnpackState &) = delete;
 
 private:
     BindBufferProc bind_buffer_ = nullptr;
@@ -120,7 +120,7 @@ struct Renderer::Impl {
         if (texture_id != 0) glDeleteTextures(1, &texture_id);
     }
 
-    bool update(AVFrame* source) {
+    bool update(AVFrame *source) {
         if (!source || source->width <= 0 || source->height <= 0 || source->width > maximum_display_dimension ||
             source->height > maximum_display_dimension)
             return false;
@@ -138,7 +138,7 @@ struct Renderer::Impl {
         return true;
     }
 
-    bool upload(int upload_width, int upload_height, const std::uint8_t* data, int row_length) {
+    bool upload(int upload_width, int upload_height, const std::uint8_t *data, int row_length) {
         clear_gl_errors();
         if (!bind_buffer) bind_buffer = load_bind_buffer();
         if (!bind_buffer) return false;
@@ -182,12 +182,13 @@ struct Renderer::Impl {
     std::weak_ptr<Frame::Impl> uploaded;
 };
 
-Renderer::Renderer() : impl_(std::make_unique<Impl>()) {}
+Renderer::Renderer() : impl_(std::make_unique<Impl>()) {
+}
 Renderer::~Renderer() = default;
-Renderer::Renderer(Renderer&&) noexcept = default;
-Renderer& Renderer::operator=(Renderer&&) noexcept = default;
+Renderer::Renderer(Renderer &&) noexcept = default;
+Renderer &Renderer::operator=(Renderer &&) noexcept = default;
 
-Texture Renderer::update(const Frame& frame) {
+Texture Renderer::update(const Frame &frame) {
     if (!impl_ || !frame) return {};
     if (impl_->uploaded.lock() != frame.impl_) {
         // An unsuccessful upload may have changed part of the previous texture.

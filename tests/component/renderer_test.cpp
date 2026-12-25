@@ -1,4 +1,4 @@
-#include <imvideo/imvideo.hpp>
+#include <imvideo.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -40,7 +40,8 @@ TEST_CASE("Repeated frames skip texture uploads until invalidation", "[renderer]
     imvideo::Player player;
     imvideo::Renderer renderer;
     REQUIRE(player.open(IMVIDEO_TEST_IMAGE));
-    for (int i = 0; i < 200 && !player.snapshot().frame; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    for (int i = 0; i < 200 && !player.snapshot().frame; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
     const auto frame = player.snapshot().frame;
     const auto view = renderer.update(frame);
     REQUIRE(view);

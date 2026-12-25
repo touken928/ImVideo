@@ -17,12 +17,24 @@ extern "C" {
 
 namespace imvideo {
 
-Frame::operator bool() const noexcept { return impl_ && impl_->av_frame; }
-int Frame::width() const noexcept { return *this ? impl_->av_frame->width : 0; }
-int Frame::height() const noexcept { return *this ? impl_->av_frame->height : 0; }
-double Frame::timestamp() const noexcept { return *this ? impl_->timestamp : 0; }
-bool Frame::operator==(const Frame& other) const noexcept { return impl_ == other.impl_; }
-bool Frame::operator!=(const Frame& other) const noexcept { return !(*this == other); }
+Frame::operator bool() const noexcept {
+    return impl_ && impl_->av_frame;
+}
+int Frame::width() const noexcept {
+    return *this ? impl_->av_frame->width : 0;
+}
+int Frame::height() const noexcept {
+    return *this ? impl_->av_frame->height : 0;
+}
+double Frame::timestamp() const noexcept {
+    return *this ? impl_->timestamp : 0;
+}
+bool Frame::operator==(const Frame &other) const noexcept {
+    return impl_ == other.impl_;
+}
+bool Frame::operator!=(const Frame &other) const noexcept {
+    return !(*this == other);
+}
 
 namespace {
 
@@ -34,7 +46,7 @@ int normalize_rotation(double angle) {
     return 0;
 }
 
-bool rotation_from_matrix(const std::uint8_t* data, std::size_t size, int& rotation) {
+bool rotation_from_matrix(const std::uint8_t *data, std::size_t size, int &rotation) {
     if (!data || size < 9 * sizeof(std::int32_t)) return false;
     std::int32_t matrix[9];
     std::memcpy(matrix, data, sizeof(matrix));
@@ -44,32 +56,32 @@ bool rotation_from_matrix(const std::uint8_t* data, std::size_t size, int& rotat
     return true;
 }
 
-int display_rotation_degrees(const AVFrame* frame, const AVStream* stream) {
-    if (const AVFrameSideData* side = av_frame_get_side_data(frame, AV_FRAME_DATA_DISPLAYMATRIX)) {
+int display_rotation_degrees(const AVFrame *frame, const AVStream *stream) {
+    if (const AVFrameSideData *side = av_frame_get_side_data(frame, AV_FRAME_DATA_DISPLAYMATRIX)) {
         int rotation = 0;
         if (rotation_from_matrix(side->data, side->size, rotation)) return rotation;
     }
     if (stream && stream->codecpar) {
         for (int index = 0; index < stream->codecpar->nb_coded_side_data; ++index) {
-            const AVPacketSideData& data = stream->codecpar->coded_side_data[index];
+            const AVPacketSideData &data = stream->codecpar->coded_side_data[index];
             if (data.type != AV_PKT_DATA_DISPLAYMATRIX) continue;
             int rotation = 0;
             if (rotation_from_matrix(data.data, data.size, rotation) && rotation != 0) return rotation;
         }
     }
     if (stream) {
-        if (const AVDictionaryEntry* rotate = av_dict_get(stream->metadata, "rotate", nullptr, 0))
+        if (const AVDictionaryEntry *rotate = av_dict_get(stream->metadata, "rotate", nullptr, 0))
             return normalize_rotation(std::atoi(rotate->value));
     }
     return 0;
 }
 
-void rotate_rgba(const std::uint8_t* source, int source_width, int source_height, int source_stride,
-                 std::uint8_t* destination, int destination_stride, int clockwise_degrees) {
+void rotate_rgba(const std::uint8_t *source, int source_width, int source_height, int source_stride,
+                 std::uint8_t *destination, int destination_stride, int clockwise_degrees) {
     if (clockwise_degrees == 180) {
         for (int y = 0; y < source_height; ++y) {
-            const auto* row = source + static_cast<std::size_t>(y) * source_stride;
-            auto* output = destination + static_cast<std::size_t>(source_height - 1 - y) * destination_stride;
+            const auto *row = source + static_cast<std::size_t>(y) * source_stride;
+            auto *output = destination + static_cast<std::size_t>(source_height - 1 - y) * destination_stride;
             for (int x = 0; x < source_width; ++x)
                 std::memcpy(output + static_cast<std::size_t>(source_width - 1 - x) * 4,
                             row + static_cast<std::size_t>(x) * 4, 4);
@@ -97,9 +109,9 @@ DisplayConverter::~DisplayConverter() {
     av_buffer_pool_uninit(&rgba_pool_);
 }
 
-AvFramePtr DisplayConverter::convert(AVFrame* source, const AVStream* stream) {
+AvFramePtr DisplayConverter::convert(AVFrame *source, const AVStream *stream) {
     if (!source || source->width <= 0 || source->height <= 0) return {};
-    const auto* descriptor = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(source->format));
+    const auto *descriptor = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(source->format));
     if (descriptor && (descriptor->flags & AV_PIX_FMT_FLAG_HWACCEL)) {
         if (!download_) download_ = make_av_frame();
         if (!download_) throw std::bad_alloc();
@@ -148,7 +160,7 @@ AvFramePtr DisplayConverter::convert(AVFrame* source, const AVStream* stream) {
                                                 output->width, output->height, 32) < 0)
         return {};
 
-    AVFrame* target = output.get();
+    AVFrame *target = output.get();
     if (rotation != 0) {
         if (!scratch_ || scratch_->width != scaled_width || scratch_->height != scaled_height) {
             auto scratch = make_av_frame();

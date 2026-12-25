@@ -24,9 +24,15 @@ public:
         start_ = now;
     }
 
-    void align_audio(double pts, double written) { audio_origin_ = pts - written * rate_; }
-    double audio_time(double samples) const { return audio_origin_ + samples * rate_; }
-    double rate() const { return rate_; }
+    void align_audio(double pts, double written) {
+        audio_origin_ = pts - written * rate_;
+    }
+    double audio_time(double samples) const {
+        return audio_origin_ + samples * rate_;
+    }
+    double rate() const {
+        return rate_;
+    }
 
     double position(Time now, double played, double written) {
         const double wall = origin_ + std::chrono::duration<double>(now - start_).count() * rate_;

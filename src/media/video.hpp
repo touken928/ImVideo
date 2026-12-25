@@ -1,6 +1,6 @@
 #pragma once
 
-#include <imvideo/imvideo.hpp>
+#include <imvideo.hpp>
 
 #include "ffmpeg.hpp"
 
@@ -15,7 +15,8 @@ namespace imvideo {
 constexpr int maximum_display_dimension = 16384;
 
 struct Frame::Impl {
-    Impl(AvFramePtr value, double seconds) : av_frame(std::move(value)), timestamp(seconds) {}
+    Impl(AvFramePtr value, double seconds) : av_frame(std::move(value)), timestamp(seconds) {
+    }
     AvFramePtr av_frame;
     double timestamp;
 };
@@ -27,14 +28,14 @@ public:
     DisplayConverter() = default;
     ~DisplayConverter();
 
-    DisplayConverter(const DisplayConverter&) = delete;
-    DisplayConverter& operator=(const DisplayConverter&) = delete;
+    DisplayConverter(const DisplayConverter &) = delete;
+    DisplayConverter &operator=(const DisplayConverter &) = delete;
 
-    [[nodiscard]] AvFramePtr convert(AVFrame* source, const AVStream* stream);
+    [[nodiscard]] AvFramePtr convert(AVFrame *source, const AVStream *stream);
 
 private:
-    SwsContext* sws_ = nullptr;
-    AVBufferPool* rgba_pool_ = nullptr;
+    SwsContext *sws_ = nullptr;
+    AVBufferPool *rgba_pool_ = nullptr;
     int pool_size_ = 0;
     AvFramePtr download_;
     AvFramePtr scratch_;

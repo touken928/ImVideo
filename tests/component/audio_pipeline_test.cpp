@@ -35,7 +35,7 @@ imvideo::AvFramePtr audio_frame(AVSampleFormat format, int rate, int samples) {
     return frame;
 }
 
-std::vector<float> drain_buffer(imvideo::AudioBuffer& buffer) {
+std::vector<float> drain_buffer(imvideo::AudioBuffer &buffer) {
     buffer.set_playing(true);
     std::vector<float> all;
     std::vector<float> chunk(4096 * 2);
@@ -63,7 +63,7 @@ TEST_CASE("Normal-rate audio preserves packed and planar stereo samples", "[audi
             expected.push_back(sample);
             const int plane = format == AV_SAMPLE_FMT_FLTP ? channel : 0;
             const int offset = format == AV_SAMPLE_FMT_FLTP ? index : index * 2 + channel;
-            reinterpret_cast<float*>(frame->data[plane])[offset] = sample;
+            reinterpret_cast<float *>(frame->data[plane])[offset] = sample;
         }
     }
     REQUIRE(pipeline.consume(frame.get()));
@@ -79,8 +79,9 @@ TEST_CASE("Normal-rate audio resamples to target rate and drains tails", "[audio
     imvideo::AudioPipeline pipeline;
     REQUIRE(pipeline.open(codec.get(), buffer, 48000, 1.0));
     auto frame = audio_frame(AV_SAMPLE_FMT_FLT, 44100, 4410);
-    auto* samples = reinterpret_cast<float*>(frame->data[0]);
-    for (int index = 0; index < frame->nb_samples * 2; ++index) samples[index] = 0.25F;
+    auto *samples = reinterpret_cast<float *>(frame->data[0]);
+    for (int index = 0; index < frame->nb_samples * 2; ++index)
+        samples[index] = 0.25F;
     REQUIRE(pipeline.consume(frame.get()));
     const auto before_drain = buffer.written_frames();
     REQUIRE(pipeline.drain());
@@ -99,7 +100,7 @@ TEST_CASE("Buffer accounting tracks only frames accepted when full", "[audio][dr
     REQUIRE(buffer.write(filler.data(), imvideo::AudioBuffer::capacity - 128) == imvideo::AudioBuffer::capacity - 128);
 
     auto frame = audio_frame(AV_SAMPLE_FMT_FLT, 48000, 1024);
-    std::fill_n(reinterpret_cast<float*>(frame->data[0]), 2048, 0.0F);
+    std::fill_n(reinterpret_cast<float *>(frame->data[0]), 2048, 0.0F);
     REQUIRE(pipeline.consume(frame.get()));
     REQUIRE(pipeline.drain());
     REQUIRE(buffer.written_frames() == imvideo::AudioBuffer::capacity);

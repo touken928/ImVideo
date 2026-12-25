@@ -12,7 +12,8 @@ constexpr double timestamp_slack = 0.0005;
 constexpr double poll_interval = 0.005;
 constexpr double gap_threshold = 0.05;
 
-template <class Action> void measure(bool enabled, double& elapsed, Action action) {
+template <class Action>
+void measure(bool enabled, double &elapsed, Action action) {
     if (!enabled) return action();
     const auto start = Clock::now();
     action();
@@ -20,8 +21,8 @@ template <class Action> void measure(bool enabled, double& elapsed, Action actio
 }
 } // namespace
 
-PlaybackScheduler::PlaybackScheduler(const std::string& uri, const OpenOptions& options, AudioBuffer& audio_buffer,
-                                     std::atomic<bool>& stop)
+PlaybackScheduler::PlaybackScheduler(const std::string &uri, const OpenOptions &options, AudioBuffer &audio_buffer,
+                                     std::atomic<bool> &stop)
     : media_(uri, stop), collect_(options.collect_statistics) {
     if (!packet_ || !video_.frame || !sound_.frame) throw std::bad_alloc();
     if (options.audio_sample_rate != 0) {
@@ -30,7 +31,7 @@ PlaybackScheduler::PlaybackScheduler(const std::string& uri, const OpenOptions& 
             media_.open_audio();
             if (media_.audio_codec() && !audio_.open(media_.audio_codec(), audio_buffer, options.audio_sample_rate, 1))
                 throw std::runtime_error("cannot open audio output");
-        } catch (const std::runtime_error& ex) {
+        } catch (const std::runtime_error &ex) {
             if (options.fail_on_audio_error)
                 throw std::runtime_error(std::string("audio initialization failed: ") + ex.what());
             audio_.close();
@@ -64,7 +65,7 @@ void PlaybackScheduler::Track::clear() {
 
 // Drain all output before sending another packet, including multi-frame packets.
 // The caller holds at most one decoded frame per track between steps.
-bool PlaybackScheduler::Track::decode(AVCodecContext* codec, AVPacket* packet, bool eof) {
+bool PlaybackScheduler::Track::decode(AVCodecContext *codec, AVPacket *packet, bool eof) {
     if (ready() || finished()) return false;
     if (state == State::NeedPacket) {
         const bool have_packet = packets.pop(packet);
@@ -98,7 +99,9 @@ bool PlaybackScheduler::seek(double seconds, double speed) {
     return true;
 }
 
-void PlaybackScheduler::resume() { clock_.anchor(position, Clock::now()); }
+void PlaybackScheduler::resume() {
+    clock_.anchor(position, Clock::now());
+}
 
 void PlaybackScheduler::change_rate(double speed) {
     if (!audio_.opened()) {

@@ -26,7 +26,8 @@ TEST_CASE("AudioBuffer writes, scales volume, and zero-fills tail", "[audio][buf
     REQUIRE_THAT(out[1], WithinAbs(-0.5F, 1e-6));
     REQUIRE_THAT(out[2], WithinAbs(0.25F, 1e-6));
     REQUIRE_THAT(out[3], WithinAbs(-0.25F, 1e-6));
-    for (std::size_t i = 4; i < out.size(); ++i) REQUIRE(out[i] == 0.0F);
+    for (std::size_t i = 4; i < out.size(); ++i)
+        REQUIRE(out[i] == 0.0F);
 }
 
 TEST_CASE("AudioBuffer outputs silence while paused without advancing read position", "[audio][buffer]") {
@@ -40,7 +41,8 @@ TEST_CASE("AudioBuffer outputs silence while paused without advancing read posit
     std::vector<float> out(4, 1.0F);
     REQUIRE(buffer.read(out.data(), 2) == 0);
     REQUIRE(buffer.consumed_frames() == 0);
-    for (const float sample : out) REQUIRE(sample == 0.0F);
+    for (const float sample : out)
+        REQUIRE(sample == 0.0F);
 
     buffer.set_playing(true);
     REQUIRE(buffer.read(out.data(), 2) == 1);
@@ -90,7 +92,8 @@ TEST_CASE("AudioBuffer wraps cleanly around capacity boundaries", "[audio][buffe
     REQUIRE(buffer.read(drain.data(), chunk) == chunk);
 
     std::vector<float> wrap(64 * 2);
-    for (std::size_t i = 0; i < wrap.size(); ++i) wrap[i] = static_cast<float>(i);
+    for (std::size_t i = 0; i < wrap.size(); ++i)
+        wrap[i] = static_cast<float>(i);
     REQUIRE(buffer.write(wrap.data(), 64) == 64);
 
     std::vector<float> out(64 * 2, -1.0F);

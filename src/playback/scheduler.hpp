@@ -1,6 +1,6 @@
 #pragma once
 
-#include <imvideo/imvideo.hpp>
+#include <imvideo.hpp>
 
 #include "clock.hpp"
 #include "media/audio.hpp"
@@ -14,8 +14,8 @@ namespace imvideo {
 // releases the session after joining the worker.
 class PlaybackScheduler {
 public:
-    PlaybackScheduler(const std::string& uri, const OpenOptions& options, AudioBuffer& audio_buffer,
-                      std::atomic<bool>& stop);
+    PlaybackScheduler(const std::string &uri, const OpenOptions &options, AudioBuffer &audio_buffer,
+                      std::atomic<bool> &stop);
     Snapshot initial_status(bool autoplay) const;
     bool seek(double seconds, double speed);
     void resume();
@@ -31,17 +31,28 @@ private:
     struct Track {
         PacketQueue packets;
         AvFramePtr frame = make_av_frame();
-        enum class State { NeedPacket, Receiving, Ready, Finished };
+        enum class State { NeedPacket,
+                           Receiving,
+                           Ready,
+                           Finished };
         State state = State::NeedPacket;
-        bool ready() const { return state == State::Ready; }
-        bool finished() const { return state == State::Finished; }
-        bool needs_input() const { return state == State::NeedPacket && packets.empty(); }
+        bool ready() const {
+            return state == State::Ready;
+        }
+        bool finished() const {
+            return state == State::Finished;
+        }
+        bool needs_input() const {
+            return state == State::NeedPacket && packets.empty();
+        }
         void clear();
         void consume();
-        bool decode(AVCodecContext* codec, AVPacket* packet, bool eof);
+        bool decode(AVCodecContext *codec, AVPacket *packet, bool eof);
     };
 
-    double rate() const { return clock_.rate(); }
+    double rate() const {
+        return clock_.rate();
+    }
     void change_rate(double speed);
     bool feed_audio(double now, double queued);
     void present(double seconds, double now);

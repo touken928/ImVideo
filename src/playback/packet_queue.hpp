@@ -17,12 +17,16 @@ public:
     // keyframe alone crosses this watermark.
     static constexpr std::size_t byte_limit = 16 * 1024 * 1024;
 
-    [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
-    [[nodiscard]] bool full() const noexcept { return size_ == capacity || bytes_ >= byte_limit; }
+    [[nodiscard]] bool empty() const noexcept {
+        return size_ == 0;
+    }
+    [[nodiscard]] bool full() const noexcept {
+        return size_ == capacity || bytes_ >= byte_limit;
+    }
 
-    bool push(AVPacket* packet) {
+    bool push(AVPacket *packet) {
         if (full()) return false;
-        auto& slot = packets_[(head_ + size_) % capacity];
+        auto &slot = packets_[(head_ + size_) % capacity];
         if (!slot) slot = make_av_packet();
         if (!slot) return false;
         bytes_ += packet->size;
@@ -31,7 +35,7 @@ public:
         return true;
     }
 
-    bool pop(AVPacket* packet) {
+    bool pop(AVPacket *packet) {
         if (empty()) return false;
         av_packet_unref(packet);
         av_packet_move_ref(packet, packets_[head_].get());

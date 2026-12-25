@@ -7,7 +7,12 @@
 
 namespace imvideo {
 
-enum class State { Idle, Opening, Playing, Paused, Ended, Error };
+enum class State { Idle,
+                   Opening,
+                   Playing,
+                   Paused,
+                   Ended,
+                   Error };
 
 struct OpenOptions {
     bool autoplay = true;
@@ -29,8 +34,8 @@ public:
     // Presentation time in seconds relative to the start of the input.
     [[nodiscard]] double timestamp() const noexcept;
     // Equality compares frame identity, including across timestamp resets.
-    [[nodiscard]] bool operator==(const Frame& other) const noexcept;
-    [[nodiscard]] bool operator!=(const Frame& other) const noexcept;
+    [[nodiscard]] bool operator==(const Frame &other) const noexcept;
+    [[nodiscard]] bool operator!=(const Frame &other) const noexcept;
 
 private:
     struct Impl;
@@ -68,10 +73,10 @@ class Player {
 public:
     Player();
     ~Player();
-    Player(Player&&) noexcept;
-    Player& operator=(Player&&) noexcept;
-    Player(const Player&) = delete;
-    Player& operator=(const Player&) = delete;
+    Player(Player &&) noexcept;
+    Player &operator=(Player &&) noexcept;
+    Player(const Player &) = delete;
+    Player &operator=(const Player &) = delete;
 
     // Pass a file path, HTTP(S) URL or RTSP URL. Both calls replace the old
     // session. open waits for initialization. open_async reports via snapshot.
@@ -92,7 +97,7 @@ public:
     // Lock-free and real-time safe; may run on an audio thread concurrently
     // with controls and open/close. Unfilled tail frames are zero-filled.
     // Returns the number of frames read. Stop calling before destroying Player.
-    std::size_t read_audio(float* samples, std::size_t frames) noexcept;
+    std::size_t read_audio(float *samples, std::size_t frames) noexcept;
 
     [[nodiscard]] Snapshot snapshot() const;
 
@@ -107,22 +112,26 @@ struct Texture {
     int width = 0;
     int height = 0;
 
-    [[nodiscard]] explicit operator bool() const noexcept { return id != 0; }
-    [[nodiscard]] float aspect_ratio() const noexcept { return height > 0 ? static_cast<float>(width) / height : 0.0F; }
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return id != 0;
+    }
+    [[nodiscard]] float aspect_ratio() const noexcept {
+        return height > 0 ? static_cast<float>(width) / height : 0.0F;
+    }
 };
 
 class Renderer {
 public:
     Renderer();
     ~Renderer();
-    Renderer(Renderer&&) noexcept;
-    Renderer& operator=(Renderer&&) noexcept;
-    Renderer(const Renderer&) = delete;
-    Renderer& operator=(const Renderer&) = delete;
+    Renderer(Renderer &&) noexcept;
+    Renderer &operator=(Renderer &&) noexcept;
+    Renderer(const Renderer &) = delete;
+    Renderer &operator=(const Renderer &) = delete;
 
     // Update and destroy with a current OpenGL context. An empty frame or
     // upload failure returns an empty view. Repeated frames skip GL calls.
-    [[nodiscard]] Texture update(const Frame& frame);
+    [[nodiscard]] Texture update(const Frame &frame);
     // Forget a lost context's texture without calling GL.
     void invalidate() noexcept;
 

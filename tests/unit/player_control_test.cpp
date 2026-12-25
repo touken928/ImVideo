@@ -1,4 +1,4 @@
-#include <imvideo/imvideo.hpp>
+#include <imvideo.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -72,7 +72,7 @@ TEST_CASE("Opening a source preserves the current volume", "[player][control]") 
 }
 
 TEST_CASE("Snapshots own their error message", "[player][error]") {
-    static_assert(std::is_same_v<decltype(std::declval<const imvideo::Player&>().snapshot().error), std::string>);
+    static_assert(std::is_same_v<decltype(std::declval<const imvideo::Player &>().snapshot().error), std::string>);
 
     imvideo::Player player;
     REQUIRE_FALSE(player.open(""));
@@ -96,5 +96,6 @@ TEST_CASE("An idle player can be moved", "[player][control]") {
 
     float samples[8] = {1, 1, 1, 1, 1, 1, 1, 1};
     REQUIRE(original.read_audio(samples, 4) == 0);
-    for (const float value : samples) REQUIRE(value == 0.0F);
+    for (const float value : samples)
+        REQUIRE(value == 0.0F);
 }

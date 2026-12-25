@@ -1,4 +1,4 @@
-#include <imvideo/imvideo.hpp>
+#include <imvideo.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -34,11 +34,15 @@ bool wait_until(Predicate predicate, std::chrono::milliseconds timeout = std::ch
 #if defined(_WIN32)
 using Socket = SOCKET;
 constexpr Socket invalid_socket = INVALID_SOCKET;
-inline void close_socket(Socket socket) { closesocket(socket); }
+inline void close_socket(Socket socket) {
+    closesocket(socket);
+}
 #else
 using Socket = int;
 constexpr Socket invalid_socket = -1;
-inline void close_socket(Socket socket) { ::close(socket); }
+inline void close_socket(Socket socket) {
+    ::close(socket);
+}
 #endif
 
 class StallServer {
@@ -56,9 +60,9 @@ public:
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         address.sin_port = 0;
-        if (::bind(listen_socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) return;
+        if (::bind(listen_socket, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) return;
         socklen_t length = sizeof(address);
-        if (::getsockname(listen_socket, reinterpret_cast<sockaddr*>(&address), &length) != 0) return;
+        if (::getsockname(listen_socket, reinterpret_cast<sockaddr *>(&address), &length) != 0) return;
         port_ = ntohs(address.sin_port);
         if (::listen(listen_socket, 1) != 0) return;
         ready = true;
@@ -72,8 +76,12 @@ public:
 #endif
     }
 
-    [[nodiscard]] bool ok() const noexcept { return ready; }
-    [[nodiscard]] int port() const noexcept { return port_; }
+    [[nodiscard]] bool ok() const noexcept {
+        return ready;
+    }
+    [[nodiscard]] int port() const noexcept {
+        return port_;
+    }
 
     // Wait for the connection before cancelling. The server deliberately
     // sends no response so FFmpeg stays in its network read.
@@ -94,7 +102,7 @@ private:
     bool ready = false;
 };
 
-std::size_t drain_audio(imvideo::Player& player) {
+std::size_t drain_audio(imvideo::Player &player) {
     float scratch[4096 * 2];
     std::size_t total = 0;
     for (;;) {
@@ -154,7 +162,8 @@ TEST_CASE("A video-only source does not enable audio", "[player][audio]") {
     float samples[16];
     std::fill(std::begin(samples), std::end(samples), 1.0F);
     REQUIRE(player.read_audio(samples, 8) == 0);
-    for (const float sample : samples) REQUIRE(sample == 0.0F);
+    for (const float sample : samples)
+        REQUIRE(sample == 0.0F);
 
     player.set_volume(0.5F);
     player.pause();
@@ -376,7 +385,8 @@ TEST_CASE("Player produces audio samples from a clip", "[player][audio]") {
     float silence[16];
     std::fill(std::begin(silence), std::end(silence), 1.0F);
     REQUIRE(player.read_audio(silence, 8) == 0);
-    for (const float sample : silence) REQUIRE(sample == 0.0F);
+    for (const float sample : silence)
+        REQUIRE(sample == 0.0F);
     player.close();
 }
 
@@ -554,7 +564,7 @@ TEST_CASE("Playback statistics are opt-in and reset on close", "[player][display
 }
 
 TEST_CASE("Playback crosses a delayed audio start and a gap in audio PTS", "[player][sync]") {
-    for (const auto* path : {IMVIDEO_TEST_DELAYED, IMVIDEO_TEST_GAP}) {
+    for (const auto *path : {IMVIDEO_TEST_DELAYED, IMVIDEO_TEST_GAP}) {
         CAPTURE(path);
         imvideo::OpenOptions options;
         options.audio_sample_rate = 48000;
