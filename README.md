@@ -73,11 +73,10 @@ cmake --build --preset conan-release
 ./build/Release/implayer /path/to/movie.mp4
 ```
 
-Pass an HTTP(S) URL or RTSP URL in place of a local file. The example provides
-play/pause, seeking when supported, `0.25x` to `4.0x` playback controls, volume
-control, and aspect-preserving video scaling. Its GLFW host is borderless; the visible title
-bar, roll-up control, drag region, resize handles, and close control are
-provided by ImGui.
+Pass an HTTP(S) URL or RTSP URL in place of a local file. The example uses SDL3
+(`SDL_Renderer` + `SDL_AudioStream`) and Dear ImGui to provide play/pause,
+seeking when supported, `0.25x` to `4.0x` playback controls, volume control,
+and aspect-preserving video scaling.
 
 ## Continuous integration and Windows releases
 
@@ -90,7 +89,7 @@ Pushing a version tag such as `vx.y.z` additionally builds the statically linked
 Windows x86_64 `implayer`, verifies that the tag matches the Conan package
 version, and publishes `implayer-windows-x86_64.zip` in the corresponding GitHub
 Release. The executable still uses Windows system libraries, but does not
-require separately distributed FFmpeg, GLFW, or MSVC runtime DLLs.
+require separately distributed FFmpeg, SDL3, or MSVC runtime DLLs.
 
 ```sh
 git tag vx.y.z
