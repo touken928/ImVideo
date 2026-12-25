@@ -7,6 +7,7 @@
 #include <chrono>
 
 using imvideo::test::fixture;
+using imvideo::test::wait_frame;
 using imvideo::test::wait_until;
 
 TEST_SUITE("player/playback") {
@@ -34,7 +35,7 @@ TEST_SUITE("player/playback") {
         REQUIRE(player.seek(1.0));
 
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
+        REQUIRE(wait_frame(player));
         CHECK(player.snapshot().position >= 0.8);
         CHECK(player.snapshot().position < 1.6);
     }
@@ -47,14 +48,13 @@ TEST_SUITE("player/playback") {
         CHECK(player.snapshot().position == 1.0);
 
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
+        const auto paused_frame = wait_frame(player);
+        REQUIRE(paused_frame);
         CHECK(player.snapshot().position >= 0.8);
         CHECK(player.snapshot().position < 1.6);
 
         player.pause();
         CHECK(player.snapshot().state == imvideo::State::Paused);
-        const auto paused_frame = player.snapshot().frame;
-        REQUIRE(paused_frame);
         const double paused_time = paused_frame.timestamp();
         const double paused_position = player.snapshot().position;
         REQUIRE(player.snapshot().seekable);
@@ -66,7 +66,7 @@ TEST_SUITE("player/playback") {
         CHECK(player.snapshot().speed == 2.0);
         const bool advanced = wait_until(
             [&] {
-                const auto frame = player.snapshot().frame;
+                const auto frame = player.take_frame();
                 return frame && frame.timestamp() > paused_time && player.snapshot().position > paused_position;
             },
             std::chrono::seconds(1));
@@ -85,7 +85,7 @@ TEST_SUITE("player/playback") {
         CHECK_FALSE(player.snapshot().live);
 
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
+        REQUIRE(wait_frame(player));
         CHECK(player.snapshot().position >= 0.0);
         CHECK(player.snapshot().position < 0.5);
     }
@@ -114,7 +114,7 @@ TEST_SUITE("player/playback") {
         REQUIRE(player.seek(1.0));
         CHECK(player.snapshot().state == imvideo::State::Paused);
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
+        REQUIRE(wait_frame(player));
         CHECK(player.snapshot().position >= 1.0);
     }
 
@@ -122,18 +122,20 @@ TEST_SUITE("player/playback") {
         imvideo::Player player;
         REQUIRE(player.open(fixture("wide.mkv")));
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
-        CHECK(player.snapshot().frame.width() == 320);
-        CHECK(player.snapshot().frame.height() == 120);
+        const auto frame = wait_frame(player);
+        REQUIRE(frame);
+        CHECK(frame.width() == 320);
+        CHECK(frame.height() == 120);
     }
 
     TEST_CASE("rotated video uses display dimensions") {
         imvideo::Player player;
         REQUIRE(player.open(fixture("rotated.mkv")));
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
-        CHECK(player.snapshot().frame.width() == 120);
-        CHECK(player.snapshot().frame.height() == 160);
+        const auto frame = wait_frame(player);
+        REQUIRE(frame);
+        CHECK(frame.width() == 120);
+        CHECK(frame.height() == 160);
     }
 
 } // TEST_SUITE

@@ -18,8 +18,8 @@ decoding, and exposes display-oriented RGBA8 frames plus pull-based stereo
 float32 PCM:
 
 ```
-Path or URL -> Player -> Snapshot.frame (RGBA8) -> Your Texture / Backend
-                      -> read_audio()   (f32x2) -> Your Audio Callback
+Path or URL -> Player -> take_frame() (RGBA8) -> Your Texture / Backend
+                      -> read_audio() (f32x2) -> Your Audio Callback
 ```
 
 The core library has no dependency on OpenGL, SDL, or any window/audio toolkit.
@@ -28,14 +28,13 @@ Vulkan, Metal, Direct3D, or SDL.
 
 ## Usage
 
-Include `<imvideo.hpp>`. Keep a `Player` alive across frames and upload
-`Snapshot::frame` whenever `frame != last_frame`.
+Include `<imvideo.hpp>`. Keep a `Player` alive across frames and upload each
+frame returned by `take_frame()`.
 
 ```cpp
 #include <imvideo.hpp>
 
 imvideo::Player player;
-imvideo::Frame last_frame;
 
 player.set_sample_rate(48000); // Optional: enable audio (0 disables)
 player.open_async("movie.mp4");
@@ -45,9 +44,8 @@ player.play();                 // Safe to call while Opening
 const auto status = player.snapshot();
 if (status.state == imvideo::State::Error) {
     // Handle status.error
-} else if (status.frame && status.frame != last_frame) {
-    // Upload status.frame.data() (RGBA8, width(), height(), stride())
-    last_frame = status.frame;
+} else if (const auto frame = player.take_frame()) {
+    // Upload frame.data() (RGBA8, width(), height(), stride())
 }
 
 // In your audio device callback (lock-free, real-time safe)
@@ -65,10 +63,12 @@ if (status.state == imvideo::State::Error) {
   Seekable inputs support `0.25x`–`4.0x` playback via `set_speed()`; live sources
   stay at `1.0x`. `seek()` waits for the demuxer; playing from `Ended` restarts
   a seekable input.
-- **Frames**: `Snapshot` provides one consistent read of `state`, `frame`,
+- **Frames & Status**: `snapshot()` returns one consistent read of `state`,
   `position`, `duration` (`std::optional<double>`), `speed`, `volume`, `loop`,
-  `seekable`, `live`, `sample_rate`, and `error`. Copying a `Frame` shares its
-  pooled RGBA8 pixels and stays valid after `close()`.
+  `seekable`, `live`, `sample_rate`, and `error`. `take_frame()` returns each
+  new decoded `Frame` once (or an empty `Frame` if unchanged), so callers do not
+  need to track a previous frame. Copying a `Frame` shares its pooled RGBA8
+  pixels and stays valid after `close()`.
 - **Audio**: Pull interleaved stereo `float32` PCM via `read_audio()`. It is
   lock-free, applies volume, zero-fills unfilled tail frames, and drives A/V sync
   while buffered samples are available (falling back to the steady clock

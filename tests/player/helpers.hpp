@@ -28,9 +28,21 @@ inline std::string fixture(std::string_view name) {
 template <typename Predicate>
 bool wait_until(Predicate predicate, std::chrono::milliseconds timeout = std::chrono::seconds(3)) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!predicate() && std::chrono::steady_clock::now() < deadline)
+    for (;;) {
+        if (predicate()) return true;
+        if (std::chrono::steady_clock::now() >= deadline) return false;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    return predicate();
+    }
+}
+
+inline imvideo::Frame wait_frame(imvideo::Player &player, std::chrono::milliseconds timeout = std::chrono::seconds(3)) {
+    imvideo::Frame frame;
+    wait_until([&] {
+        frame = player.take_frame();
+        return static_cast<bool>(frame);
+    },
+               timeout);
+    return frame;
 }
 
 inline std::size_t drain_audio(imvideo::Player &player) {

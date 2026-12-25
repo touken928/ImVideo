@@ -34,7 +34,7 @@ public:
 
     void draw() {
         const auto status = player_.snapshot();
-        upload_frame(status.frame);
+        if (const auto frame = player_.take_frame()) upload_frame(frame);
 
         const ImGuiViewport *viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -69,7 +69,6 @@ private:
     }
 
     void upload_frame(const imvideo::Frame &frame) {
-        if (!frame || frame == last_frame_) return;
         if (frame.width() != tex_width_ || frame.height() != tex_height_) {
             SDL_DestroyTexture(texture_);
             tex_width_ = frame.width();
@@ -78,7 +77,6 @@ private:
                                          tex_height_);
         }
         if (texture_) SDL_UpdateTexture(texture_, nullptr, frame.data(), frame.stride());
-        last_frame_ = frame;
     }
 
     void draw_controls(const imvideo::Snapshot &status) {
@@ -133,7 +131,6 @@ private:
     int tex_width_ = 0;
     int tex_height_ = 0;
     imvideo::Player player_;
-    imvideo::Frame last_frame_;
     bool seeking_ = false;
     float seek_position_ = 0.0F;
 };

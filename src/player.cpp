@@ -42,6 +42,8 @@ struct Player::Impl {
     std::mutex mutex;
     std::condition_variable changed;
     Snapshot status;
+    Frame pending_frame;
+    std::atomic<bool> has_frame{false};
     int desired_sample_rate = 0;
     std::optional<int> pending_sample_rate;
     std::optional<double> pending_seek;
@@ -77,6 +79,11 @@ struct Player::Impl {
         transition(State::Error);
     }
 
+    void clear_frame() noexcept {
+        pending_frame = {};
+        has_frame.store(false, std::memory_order_relaxed);
+    }
+
     void close() {
         audio_buffer.set_playing(false);
         {
@@ -94,6 +101,7 @@ struct Player::Impl {
         status = {};
         status.volume = volume;
         status.loop = loop;
+        clear_frame();
         pending_sample_rate.reset();
         pending_seek.reset();
         seek_ok = resume_pending = play_on_ready = false;
@@ -128,7 +136,7 @@ struct Player::Impl {
             }
             if (*result) {
                 status.position = seconds;
-                status.frame = {};
+                clear_frame();
                 if (status.state == State::Ended) status.state = State::Paused;
             }
             seek_ok = *result;
@@ -185,7 +193,8 @@ struct Player::Impl {
 
             if (auto image = playback.take_output()) {
                 status.position = image.timestamp;
-                status.frame.impl_ = std::make_shared<Frame::Impl>(Frame::Impl{std::move(image)});
+                pending_frame.impl_ = std::make_shared<Frame::Impl>(Frame::Impl{std::move(image)});
+                has_frame.store(true, std::memory_order_release);
             }
             if (playback.ended()) {
                 if (status.loop && status.seekable) {
@@ -196,7 +205,7 @@ struct Player::Impl {
                         return;
                     }
                     status.position = 0;
-                    status.frame = {};
+                    clear_frame();
                 } else {
                     transition(State::Ended);
                 }
@@ -306,6 +315,13 @@ bool Player::set_sample_rate(int rate_hz) {
         });
     }
     return true;
+}
+
+Frame Player::take_frame() {
+    if (!impl_ || !impl_->has_frame.load(std::memory_order_acquire)) return {};
+    std::lock_guard lock(impl_->mutex);
+    impl_->has_frame.store(false, std::memory_order_relaxed);
+    return std::exchange(impl_->pending_frame, {});
 }
 
 std::size_t Player::read_audio(float *samples, std::size_t frames) noexcept {

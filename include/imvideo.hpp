@@ -43,11 +43,10 @@ private:
     friend class Player;
 };
 
-// One consistent read of the controls, timeline, and latest video frame.
+// One consistent read of the controls and timeline.
 // Position and duration are in seconds.
 struct Snapshot {
     State state = State::Idle;
-    Frame frame;
     double position = 0;
     std::optional<double> duration;
     double speed = 1;
@@ -90,6 +89,10 @@ public:
     void set_volume(float volume);     // 0 to 1, retained across opens
     void set_loop(bool loop);          // retained across opens
     bool set_sample_rate(int rate_hz); // audio PCM Hz (0 disables audio), retained across opens
+
+    // Take the latest decoded video frame once. Returns an empty Frame if no
+    // new frame has been produced since the previous call.
+    [[nodiscard]] Frame take_frame();
 
     // Pull interleaved stereo float32 PCM frames with volume applied.
     // Lock-free and real-time safe; may run on an audio thread concurrently

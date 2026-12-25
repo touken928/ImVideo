@@ -10,23 +10,25 @@
 
 using imvideo::test::fixture;
 using imvideo::test::StallServer;
+using imvideo::test::wait_frame;
 using imvideo::test::wait_until;
 
 TEST_SUITE("player/lifecycle") {
 
-    TEST_CASE("decodes local image, exposes RGBA pixels, and retains frame across close") {
+    TEST_CASE("decodes local image, exposes RGBA pixels, delivers once, and retains frame across close") {
         imvideo::Player player;
 
         REQUIRE(player.open(fixture("frame.xbm")));
         CHECK(player.snapshot().state == imvideo::State::Paused);
         CHECK_FALSE(player.snapshot().has_audio());
         CHECK_FALSE(player.snapshot().live);
-        CHECK_FALSE(player.snapshot().frame);
+        CHECK_FALSE(player.take_frame());
 
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
+        const auto retained = wait_frame(player);
+        REQUIRE(retained);
+        CHECK_FALSE(player.take_frame());
 
-        const auto retained = player.snapshot().frame;
         const auto copied = retained;
         CHECK(retained == copied);
         CHECK(retained != imvideo::Frame{});
@@ -40,7 +42,7 @@ TEST_SUITE("player/lifecycle") {
 
         player.close();
         CHECK(player.snapshot().state == imvideo::State::Idle);
-        CHECK_FALSE(player.snapshot().frame);
+        CHECK_FALSE(player.take_frame());
         CHECK(retained);
         CHECK(retained.data() != nullptr);
         CHECK(retained.width() == 8);
@@ -49,8 +51,9 @@ TEST_SUITE("player/lifecycle") {
 
         REQUIRE(player.open(fixture("frame.xbm")));
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
-        CHECK(retained != player.snapshot().frame);
+        const auto reopened = wait_frame(player);
+        REQUIRE(reopened);
+        CHECK(retained != reopened);
     }
 
     TEST_CASE("close after pause returns and playback can reopen") {
@@ -71,7 +74,7 @@ TEST_SUITE("player/lifecycle") {
 
         REQUIRE(player.open(fixture("frame.xbm")));
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
+        REQUIRE(wait_frame(player));
         player.close();
         CHECK(player.snapshot().state == imvideo::State::Idle);
     }
@@ -84,12 +87,12 @@ TEST_SUITE("player/lifecycle") {
 
         player.close();
         CHECK(player.snapshot().state == imvideo::State::Idle);
-        CHECK_FALSE(player.snapshot().frame);
+        CHECK_FALSE(player.take_frame());
 
         REQUIRE(player.open(fixture("frame.xbm")));
         CHECK(player.snapshot().state == imvideo::State::Paused);
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
+        REQUIRE(wait_frame(player));
         player.close();
         CHECK(player.snapshot().state == imvideo::State::Idle);
     }
@@ -98,9 +101,9 @@ TEST_SUITE("player/lifecycle") {
         imvideo::Player player;
         REQUIRE(player.open(fixture("clip.mkv")));
         player.play();
-        REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
+        const auto retained = wait_frame(player);
+        REQUIRE(retained);
         player.pause();
-        const auto retained = player.snapshot().frame;
         player.close();
         CHECK(retained.data() != nullptr);
         CHECK(retained.width() > 0);
@@ -136,7 +139,9 @@ TEST_SUITE("player/lifecycle") {
         player.play();
         REQUIRE(wait_until([&] { return player.snapshot().state == imvideo::State::Ended; }));
         const auto snapshot = player.snapshot();
-        CHECK(snapshot.frame.width() == 8);
+        const auto frame = player.take_frame();
+        REQUIRE(frame);
+        CHECK(frame.width() == 8);
         CHECK(snapshot.volume == 0.25F);
         CHECK(snapshot.error.empty());
     }
@@ -150,11 +155,12 @@ TEST_SUITE("player/lifecycle") {
         player.play();
         REQUIRE(wait_until([&] { return player.snapshot().position > 0; }));
         const auto saved = player.snapshot();
+        const auto frame = player.take_frame();
         player.close();
-        CHECK(saved.frame);
-        CHECK(saved.position == saved.frame.timestamp());
+        CHECK(frame);
+        CHECK(saved.position >= frame.timestamp());
         CHECK(saved.error.empty());
-        CHECK_FALSE(player.snapshot().frame);
+        CHECK_FALSE(player.take_frame());
     }
 
     TEST_CASE("async open reports failure and supports immediate replacement") {
@@ -167,7 +173,9 @@ TEST_SUITE("player/lifecycle") {
         player.play();
         REQUIRE(wait_until([&] { return player.snapshot().state == imvideo::State::Ended; }));
         const auto image = player.snapshot();
-        CHECK(image.frame.width() == 8);
+        const auto frame = player.take_frame();
+        REQUIRE(frame);
+        CHECK(frame.width() == 8);
         CHECK(image.error.empty());
         CHECK_FALSE(failed.error.empty());
     }

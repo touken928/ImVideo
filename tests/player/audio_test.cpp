@@ -12,6 +12,7 @@
 
 using imvideo::test::drain_audio;
 using imvideo::test::fixture;
+using imvideo::test::wait_frame;
 using imvideo::test::wait_until;
 
 TEST_SUITE("player/audio") {
@@ -116,7 +117,7 @@ TEST_SUITE("player/audio") {
             player.play();
 
             // Let the decoder fill its bounded audio lead before changing speed.
-            REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
+            REQUIRE(wait_frame(player));
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             const double old_position = player.snapshot().position;
 

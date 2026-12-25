@@ -31,7 +31,7 @@ TEST_SUITE("player/control") {
     }
 
     TEST_CASE("new player has idle defaults") {
-        const imvideo::Player player;
+        imvideo::Player player;
         const auto status = player.snapshot();
 
         CHECK(status.state == imvideo::State::Idle);
@@ -45,7 +45,7 @@ TEST_SUITE("player/control") {
         CHECK_FALSE(status.has_audio());
         CHECK(status.sample_rate == 0);
         CHECK(status.error.empty());
-        CHECK_FALSE(status.frame);
+        CHECK_FALSE(player.take_frame());
     }
 
     TEST_CASE("clamps volume to supported range") {
