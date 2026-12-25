@@ -50,12 +50,18 @@ private:
         bool decode(AVCodecContext *codec, AVPacket *packet, bool eof);
     };
 
+    struct PreparedFrame {
+        AvFramePtr frame;
+        double seconds = 0;
+    };
+
     double rate() const {
         return clock_.rate();
     }
     void change_rate(double speed);
     bool feed_audio(double now, double queued);
-    void present(double seconds, double now);
+    void publish(AvFramePtr frame, double seconds);
+    void prepare_video(double now);
     double read();
 
     MediaInput media_;
@@ -63,6 +69,7 @@ private:
     AudioPipeline audio_;
     Track video_;
     Track sound_;
+    PreparedFrame prepared_;
     AvPacketPtr packet_ = make_av_packet();
     DisplayConverter display_;
     PlaybackClock clock_;

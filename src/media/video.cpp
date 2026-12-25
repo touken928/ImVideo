@@ -155,6 +155,7 @@ AvFramePtr DisplayConverter::convert(AVFrame *source, const AVStream *stream) {
         sws_ = sws_alloc_context();
         if (!sws_) return {};
         sws_->scaler = SWS_SCALE_BILINEAR;
+        sws_->threads = 0;
     }
 
     auto output = make_av_frame();

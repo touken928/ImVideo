@@ -103,6 +103,7 @@ MediaInput::CodecPtr MediaInput::open_decoder(int index, bool hardware) {
     if (!context) throw std::bad_alloc();
     check_av(avcodec_parameters_to_context(context.get(), params), "cannot configure decoder");
     if (hardware) configure_hardware(codec, context.get());
+    if (!context->hw_device_ctx) context->thread_count = 0;
     const int result = avcodec_open2(context.get(), codec, nullptr);
     if (result < 0 && hardware && hardware_format_ != AV_PIX_FMT_NONE) return open_decoder(index, false);
     check_av(result, "cannot open decoder");

@@ -116,6 +116,7 @@ bool PlaybackScheduler::seek(double seconds, double speed) {
     if (!media_.seek(seconds)) return false;
     if (audio_.opened() && !audio_.reset_tempo(speed)) throw std::runtime_error("cannot reset audio processing");
     output.reset();
+    prepared_ = {};
     video_.clear();
     sound_.clear();
     eof_ = drained_ = ended = false;
@@ -181,17 +182,26 @@ bool PlaybackScheduler::feed_audio(double now, double queued) {
     return true;
 }
 
-void PlaybackScheduler::present(double seconds, double now) {
+void PlaybackScheduler::publish(AvFramePtr frame, double seconds) {
+    output = std::move(frame);
+    position = seconds;
+    last_display_ = Clock::now();
+    if (first_ && !audio_.opened()) clock_.anchor(seconds, last_display_);
+    first_ = false;
+}
+
+void PlaybackScheduler::prepare_video(double now) {
+    const double seconds = media_.timestamp(*video_.frame, media_.video_stream(), now);
     // Under sustained overload, still show progress at least every 100 ms.
     const bool late = !media_.live() && !first_ && now - seconds > 0.08 * rate() &&
                       Clock::now() - last_display_ < std::chrono::milliseconds(100);
     if (!late && seconds + timestamp_slack >= discard_before_) {
-        output = display_.convert(video_.frame.get(), media_.video_av_stream());
-        if (!output) throw std::runtime_error("video conversion failed");
-        position = seconds;
-        last_display_ = Clock::now();
-        if (first_ && !audio_.opened()) clock_.anchor(seconds, last_display_);
-        first_ = false;
+        AvFramePtr converted = display_.convert(video_.frame.get(), media_.video_av_stream());
+        if (!converted) throw std::runtime_error("video conversion failed");
+        if (media_.live() || seconds <= now)
+            publish(std::move(converted), seconds);
+        else
+            prepared_ = {std::move(converted), seconds};
     }
     video_.consume();
 }
@@ -207,14 +217,17 @@ double PlaybackScheduler::step(double speed) {
     const double now = clock_.position(Clock::now(), played, written);
 
     double delay = poll_interval;
-    if (video_.ready()) {
-        const double seconds = media_.timestamp(*video_.frame, media_.video_stream(), now);
-        const double due = (seconds - now) / rate();
-        if (media_.live() || due <= 0 || seconds < discard_before_) {
-            present(seconds, now);
+    if (prepared_.frame) {
+        const double due = (prepared_.seconds - now) / rate();
+        if (media_.live() || due <= 0) {
+            publish(std::move(prepared_.frame), prepared_.seconds);
             return 0;
         }
         delay = audio ? std::min(delay, due) : due;
+    } else if (video_.ready()) {
+        // Pre-convert the next video frame before its presentation time arrives.
+        prepare_video(now);
+        return 0;
     }
 
     if (audio && feed_audio(now, queued)) return 0;
@@ -227,7 +240,8 @@ double PlaybackScheduler::step(double speed) {
     const bool need_video = video_.needs_input();
     const bool need_audio = audio && sound_.needs_input() && (media_.live() || queued < max_buffer);
     if (!eof_ && (need_video || need_audio) && !video_.packets.full() && !sound_.packets.full()) return read();
-    ended = video_.finished() && (!audio || (drained_ && (media_.live() || queued <= PlaybackClock::drain_slack)));
+    ended = !prepared_.frame && video_.finished() &&
+            (!audio || (drained_ && (media_.live() || queued <= PlaybackClock::drain_slack)));
     return delay;
 }
 } // namespace imvideo
