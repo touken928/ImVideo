@@ -41,7 +41,7 @@ public:
     DisplayConverter(const DisplayConverter &) = delete;
     DisplayConverter &operator=(const DisplayConverter &) = delete;
 
-    [[nodiscard]] VideoImage convert(AVFrame *source, const AVStream *stream, double timestamp);
+    [[nodiscard]] Result<VideoImage> convert(AVFrame *source, const AVStream *stream, double timestamp);
 
 private:
     struct Geometry {
@@ -52,10 +52,10 @@ private:
         int rotation = 0;
     };
 
-    static Geometry compute_geometry(const AVFrame *source, const AVStream *stream);
-    void download_hardware_frame(AVFrame *source);
-    bool prepare_output_frame(int width, int height);
-    AVFrame *ensure_scratch(int width, int height);
+    static Geometry compute_geometry(const AVFrame *source, const AVStream *stream) noexcept;
+    [[nodiscard]] Status download_hardware_frame(AVFrame *source);
+    bool prepare_output_frame(int width, int height) noexcept;
+    AVFrame *ensure_scratch(int width, int height) noexcept;
 
     AvPtr<SwsContext, sws_free_context> sws_;
     AvPtr<AVBufferPool, av_buffer_pool_uninit> rgba_pool_;

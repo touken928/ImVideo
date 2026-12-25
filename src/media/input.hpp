@@ -16,13 +16,14 @@ namespace imvideo {
 // The interrupt flag must outlive the session, including format teardown.
 class MediaInput {
 public:
-    MediaInput(const std::string &uri, std::atomic<bool> &stop);
+    MediaInput() = default;
 
     // Hardware format callback points into this object.
     MediaInput(const MediaInput &) = delete;
     MediaInput &operator=(const MediaInput &) = delete;
 
-    void open_audio();
+    [[nodiscard]] Status open(const std::string &uri, std::atomic<bool> &stop);
+    [[nodiscard]] Status open_audio();
     void disable_audio() noexcept;
     int read_frame(AVPacket *packet) noexcept {
         return av_read_frame(format_.get(), packet);
@@ -59,8 +60,8 @@ private:
     using FormatPtr = AvPtr<AVFormatContext, avformat_close_input>;
     using CodecPtr = AvPtr<AVCodecContext, avcodec_free_context>;
 
-    CodecPtr open_decoder(int index, bool hardware);
-    void configure_hardware(const AVCodec *codec, AVCodecContext *context);
+    [[nodiscard]] Result<CodecPtr> open_decoder(int index, bool hardware);
+    void configure_hardware(const AVCodec *codec, AVCodecContext *context) noexcept;
 
     FormatPtr format_;
     AVPixelFormat hardware_format_ = AV_PIX_FMT_NONE;

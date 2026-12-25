@@ -23,6 +23,7 @@ add_library(imvideo
 )
 add_library(imvideo::imvideo ALIAS imvideo)
 target_compile_features(imvideo PUBLIC cxx_std_17)
+target_compile_options(imvideo PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fno-exceptions>)
 target_include_directories(imvideo
     PUBLIC include
     PRIVATE src

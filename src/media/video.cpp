@@ -124,7 +124,7 @@ void rotate_rgba(const std::uint8_t *source, int source_width, int source_height
 
 } // namespace
 
-DisplayConverter::Geometry DisplayConverter::compute_geometry(const AVFrame *source, const AVStream *stream) {
+DisplayConverter::Geometry DisplayConverter::compute_geometry(const AVFrame *source, const AVStream *stream) noexcept {
     Geometry geom;
     geom.scaled_width = source->width;
     geom.scaled_height = source->height;
@@ -145,17 +145,22 @@ DisplayConverter::Geometry DisplayConverter::compute_geometry(const AVFrame *sou
     return geom;
 }
 
-void DisplayConverter::download_hardware_frame(AVFrame *source) {
+Status DisplayConverter::download_hardware_frame(AVFrame *source) {
     if (!download_) download_ = make_av_frame();
-    if (!download_) throw std::bad_alloc();
-    check_av(av_hwframe_transfer_data(download_.get(), source, 0), "hardware frame transfer failed");
-    check_av(av_frame_copy_props(download_.get(), source), "cannot copy hardware frame properties");
+    if (!download_) return Status::oom();
+    if (auto err = Status::av(av_hwframe_transfer_data(download_.get(), source, 0), "hardware frame transfer failed");
+        !err)
+        return err;
+    if (auto err = Status::av(av_frame_copy_props(download_.get(), source), "cannot copy hardware frame properties");
+        !err)
+        return err;
     // The caller owns the decoded frame and releases it after conversion.
     av_frame_unref(source);
     av_frame_move_ref(source, download_.get());
+    return Status::success();
 }
 
-bool DisplayConverter::prepare_output_frame(int width, int height) {
+bool DisplayConverter::prepare_output_frame(int width, int height) noexcept {
     if (!output_frame_) output_frame_ = make_av_frame();
     if (!output_frame_) return false;
     av_frame_unref(output_frame_.get());
@@ -179,7 +184,7 @@ bool DisplayConverter::prepare_output_frame(int width, int height) {
     return true;
 }
 
-AVFrame *DisplayConverter::ensure_scratch(int width, int height) {
+AVFrame *DisplayConverter::ensure_scratch(int width, int height) noexcept {
     if (!scratch_ || scratch_->width != width || scratch_->height != height) {
         auto scratch = make_av_frame();
         if (!scratch) return nullptr;
@@ -192,31 +197,31 @@ AVFrame *DisplayConverter::ensure_scratch(int width, int height) {
     return scratch_.get();
 }
 
-VideoImage DisplayConverter::convert(AVFrame *source, const AVStream *stream, double timestamp) {
-    if (!source || source->width <= 0 || source->height <= 0) return {};
+Result<VideoImage> DisplayConverter::convert(AVFrame *source, const AVStream *stream, double timestamp) {
+    if (!source || source->width <= 0 || source->height <= 0) return Status::fail("invalid video frame dimensions");
 
     const auto *descriptor = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(source->format));
     if (descriptor && (descriptor->flags & AV_PIX_FMT_FLAG_HWACCEL)) {
-        download_hardware_frame(source);
+        if (auto err = download_hardware_frame(source); !err) return err;
         descriptor = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(source->format));
     }
 
     const Geometry geom = compute_geometry(source, stream);
-    if (geom.output_width <= 0 || geom.output_height <= 0) return {};
+    if (geom.output_width <= 0 || geom.output_height <= 0) return Status::fail("video frame dimensions exceed limit");
 
     if (!sws_) {
         sws_.reset(sws_alloc_context());
-        if (!sws_) return {};
+        if (!sws_) return Status::oom();
         sws_->scaler = SWS_SCALE_BILINEAR;
         sws_->threads = 0;
     }
 
-    if (!prepare_output_frame(geom.output_width, geom.output_height)) return {};
+    if (!prepare_output_frame(geom.output_width, geom.output_height)) return Status::oom();
 
     AVFrame *target = geom.rotation != 0 ? ensure_scratch(geom.scaled_width, geom.scaled_height) : output_frame_.get();
     if (!target) {
         av_frame_unref(output_frame_.get());
-        return {};
+        return Status::oom();
     }
 
     // Dynamic swscale consumes per-frame color metadata and caches its own graph.
@@ -227,7 +232,10 @@ VideoImage DisplayConverter::convert(AVFrame *source, const AVStream *stream, do
     target->color_trc = source->color_trc;
     target->color_primaries = source->color_primaries;
 
-    check_av(sws_scale_frame(sws_.get(), target, source), "video conversion failed");
+    if (auto err = Status::av(sws_scale_frame(sws_.get(), target, source), "video conversion failed"); !err) {
+        av_frame_unref(output_frame_.get());
+        return err;
+    }
     if (geom.rotation != 0)
         rotate_rgba(target->data[0], geom.scaled_width, geom.scaled_height, target->linesize[0], output_frame_->data[0],
                     output_frame_->linesize[0], geom.rotation);

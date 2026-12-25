@@ -14,17 +14,19 @@ namespace imvideo {
 
 // Single-threaded playback state machine driven by the player worker.
 // Coordinates demuxing, video/audio decoding, audio-master synchronization,
-// and pre-conversion of the next display frame.
+// and pre-conversion of the next display frame without C++ exceptions.
 class PlaybackScheduler {
 public:
-    PlaybackScheduler(const std::string &uri, int sample_rate, AudioBuffer &audio_buffer, std::atomic<bool> &stop);
+    explicit PlaybackScheduler(AudioBuffer &audio_buffer) noexcept : audio_buffer_(audio_buffer) {
+    }
 
+    [[nodiscard]] Status open(const std::string &uri, int sample_rate, std::atomic<bool> &stop);
     [[nodiscard]] Snapshot initial_status() const;
     int set_sample_rate(int sample_rate, double speed);
-    bool seek(double seconds, double speed);
-    void resume();
+    [[nodiscard]] Result<bool> seek(double seconds, double speed);
+    void resume() noexcept;
     // Advance one incremental unit of work and return the wait delay in seconds.
-    double step(double speed);
+    [[nodiscard]] Result<double> step(double speed);
 
     [[nodiscard]] bool ended() const noexcept {
         return ended_;
@@ -55,7 +57,7 @@ private:
         }
         void clear() noexcept;
         void consume() noexcept;
-        bool decode(AVCodecContext *codec, AVPacket *packet, bool eof);
+        [[nodiscard]] Result<bool> decode(AVCodecContext *codec, AVPacket *packet, bool eof);
     };
 
     [[nodiscard]] double rate() const noexcept {
@@ -63,11 +65,11 @@ private:
     }
     bool open_audio(int sample_rate, double speed);
     void disable_audio() noexcept;
-    void change_rate(double speed);
-    bool feed_audio(double now, double queued);
-    void publish(VideoImage frame);
-    void prepare_video(double now);
-    double read_packet();
+    [[nodiscard]] Status change_rate(double speed);
+    [[nodiscard]] Result<bool> feed_audio(double now, double queued);
+    void publish(VideoImage frame) noexcept;
+    [[nodiscard]] Status prepare_video(double now);
+    [[nodiscard]] Result<double> read_packet();
 
     MediaInput media_;
     AudioBuffer &audio_buffer_;
