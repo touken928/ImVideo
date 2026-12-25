@@ -24,13 +24,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
       - name: Check C++ formatting
-        run: |
-          python -m pip install -q "clang-format==${{ env.CLANG_FORMAT_VERSION }}"
-          git ls-files -z '*.hpp' '*.cpp' | xargs -0 clang-format --dry-run --Werror
+        run: >-
+          git ls-files -z '*.hpp' '*.cpp'
+          | xargs -0 uvx --from "clang-format==${{ env.CLANG_FORMAT_VERSION }}" clang-format --dry-run --Werror
 
   build:
     name: Build imvideo (${{ matrix.target }})
@@ -57,6 +54,7 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
 
       - name: Configure Conan and Zig toolchain
+        id: setup
         run: |
           set -euo pipefail
           python -m pip install -q "conan==${{ env.CONAN_VERSION }}"
@@ -113,23 +111,36 @@ jobs:
           RANLIB=$zig_bin/ranlib
           EOF
 
+          is_release=false
+          [[ "${{ matrix.target }}" == "windows-x86_64" && "${{ github.ref }}" == refs/tags/v* ]] && is_release=true
+          prefix="conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}"
+          if [[ "$is_release" == "true" ]]; then
+            recipe_hash="${{ hashFiles('conanfile.py', 'example/implayer/conanfile.py') }}"
+            scope="release"
+          else
+            recipe_hash="${{ hashFiles('conanfile.py') }}"
+            scope="core"
+          fi
+          {
+            echo "is_release=$is_release"
+            echo "cache_prefix=$prefix"
+            echo "cache_key=$prefix-$recipe_hash-$scope"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Restore Conan cache
         id: conan_cache
         uses: actions/cache/restore@v5
         with:
           path: ${{ env.CONAN_HOME }}/p
-          key: conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-${{ hashFiles('conanfile.py', 'example/implayer/conanfile.py') }}-${{ matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v') && 'release' || 'core' }}
+          key: ${{ steps.setup.outputs.cache_key }}
           restore-keys: |
-            conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-${{ hashFiles('conanfile.py', 'example/implayer/conanfile.py') }}-
-            conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-
+            ${{ steps.setup.outputs.cache_prefix }}-
 
       - name: Build, test, and package imvideo
-        run: >-
-          conan create . -pr:b default -pr:h zig
-          --options "*:shared=False" --build=missing
+        run: conan create . -pr:b default -pr:h zig --options "*:shared=False" --build=missing
 
       - name: Build and package Windows implayer
-        if: matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v')
+        if: steps.setup.outputs.is_release == 'true'
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
@@ -144,11 +155,10 @@ jobs:
             cmake --build --preset conan-release
           )
 
-          exe="$(find example/implayer/build -type f -name 'implayer.exe')"
-          [[ -n "$exe" && $(printf '%s\n' "$exe" | wc -l) -eq 1 ]] || { echo "Expected one implayer.exe, found: $exe" >&2; exit 1; }
+          exe="example/implayer/build/Release/implayer.exe"
+          [[ -f "$exe" ]] || { echo "Missing $exe" >&2; exit 1; }
 
-          sudo apt-get update -qq && sudo apt-get install -y -qq binutils-mingw-w64-x86-64 zip >/dev/null
-          deps="$(x86_64-w64-mingw32-objdump -p "$exe" | grep -i 'DLL Name:' || true)"
+          deps="$(llvm-objdump -p "$exe" | grep -i 'DLL Name:' || true)"
           echo "$deps"
           if printf '%s\n' "$deps" | grep -Eiq '\b(avcodec|avformat|avutil|avfilter|swscale|swresample|SDL3|libstdc\+\+|libc\+\+|libgcc|libwinpthread|msvcp|vcruntime|ucrtbase|concrt)\S*\.dll\b'; then
             echo "Unexpected non-system runtime dependency found." >&2
@@ -161,7 +171,7 @@ jobs:
           (cd "$stage_dir" && zip -q -r "${{ github.workspace }}/dist/implayer-windows-x86_64.zip" .)
 
       - name: Upload Windows implayer package
-        if: matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v')
+        if: steps.setup.outputs.is_release == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: implayer-windows-x86_64
@@ -169,7 +179,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Prune and save Conan cache
+      - name: Prune Conan cache
         if: always() && steps.conan_cache.outputs.cache-hit != 'true'
         run: conan cache clean "*" --source --build --download --temp
 
@@ -178,7 +188,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: ${{ env.CONAN_HOME }}/p
-          key: conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-${{ hashFiles('conanfile.py', 'example/implayer/conanfile.py') }}-${{ matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v') && 'release' || 'core' }}
+          key: ${{ steps.setup.outputs.cache_key }}
 
   release:
     name: Publish Windows implayer
