@@ -24,10 +24,13 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
       - name: Check C++ formatting
-        run: >-
-          git ls-files -z '*.hpp' '*.cpp'
-          | xargs -0 uvx --from "clang-format==${{ env.CLANG_FORMAT_VERSION }}" clang-format --dry-run --Werror
+        run: |
+          python -m pip install -q "clang-format==${{ env.CLANG_FORMAT_VERSION }}"
+          git ls-files -z '*.hpp' '*.cpp' | xargs -0 clang-format --dry-run --Werror
 
   build:
     name: Build imvideo (${{ matrix.target }})
@@ -63,6 +66,7 @@ jobs:
           zig_bin="${{ runner.temp }}/zig-bin"
           mkdir -p "$zig_bin" "${{ env.CONAN_HOME }}/profiles"
 
+          extra_conf=""
           if [[ "${{ matrix.conan_os }}" == "Linux" ]]; then
             # Zig's glibc stub exposes legacy sysctl (FFmpeg sets HAVE_SYSCTL=1)
             # while glibc 2.32+ removed <sys/sysctl.h>; also expose Ubuntu multiarch paths.
@@ -71,6 +75,7 @@ jobs:
             : > "$zig_sysinc/sys/sysctl.h"
             inc_flags="-idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include -idirafter $zig_sysinc"
             link_flags="-L/usr/lib/x86_64-linux-gnu -Wl,--allow-shlib-undefined"
+            extra_conf=$'tools.system.package_manager:mode=install\ntools.system.package_manager:sudo=True'
             for pair in "cc:cc" "cxx:c++"; do
               cat > "$zig_bin/${pair%%:*}" <<EOF
           #!/usr/bin/env bash
@@ -103,6 +108,7 @@ jobs:
           [conf]
           tools.cmake.cmaketoolchain:generator=Ninja
           tools.build:compiler_executables={"c":"$zig_bin/cc","cpp":"$zig_bin/cxx"}
+          $extra_conf
 
           [buildenv]
           CC=$zig_bin/cc
