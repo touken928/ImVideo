@@ -14,9 +14,10 @@ namespace imvideo {
 // releases the session after joining the worker.
 class PlaybackScheduler {
 public:
-    PlaybackScheduler(const std::string &uri, const OpenOptions &options, AudioBuffer &audio_buffer,
+    PlaybackScheduler(const std::string &uri, int sample_rate, AudioBuffer &audio_buffer,
                       std::atomic<bool> &stop);
-    Snapshot initial_status(bool autoplay) const;
+    Snapshot initial_status() const;
+    int set_sample_rate(int sample_rate, double speed);
     bool seek(double seconds, double speed);
     void resume();
     // Advance one operation and return the delay in seconds until the next step.
@@ -25,7 +26,6 @@ public:
     bool ended = false;
     double position = 0;
     AvFramePtr output;
-    PlaybackStatistics stats;
 
 private:
     struct Track {
@@ -59,8 +59,8 @@ private:
     double read();
 
     MediaInput media_;
+    AudioBuffer &audio_buffer_;
     AudioPipeline audio_;
-    bool collect_;
     Track video_;
     Track sound_;
     AvPacketPtr packet_ = make_av_packet();

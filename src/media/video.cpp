@@ -18,13 +18,27 @@ extern "C" {
 namespace imvideo {
 
 Frame::operator bool() const noexcept {
-    return impl_ && impl_->av_frame;
+    return impl_ && impl_->av_frame && impl_->av_frame->data[0] != nullptr;
+}
+const std::uint8_t *Frame::data() const noexcept {
+    return *this ? impl_->av_frame->data[0] : nullptr;
 }
 int Frame::width() const noexcept {
     return *this ? impl_->av_frame->width : 0;
 }
 int Frame::height() const noexcept {
     return *this ? impl_->av_frame->height : 0;
+}
+int Frame::stride() const noexcept {
+    return *this ? impl_->av_frame->linesize[0] : 0;
+}
+std::size_t Frame::size_bytes() const noexcept {
+    if (!*this || impl_->av_frame->linesize[0] <= 0 || impl_->av_frame->height <= 0) return 0;
+    return static_cast<std::size_t>(impl_->av_frame->linesize[0]) * static_cast<std::size_t>(impl_->av_frame->height);
+}
+float Frame::aspect_ratio() const noexcept {
+    const int h = height();
+    return h > 0 ? static_cast<float>(width()) / static_cast<float>(h) : 0.0F;
 }
 double Frame::timestamp() const noexcept {
     return *this ? impl_->timestamp : 0;

@@ -1,7 +1,7 @@
 <h1 align="center">ImVideo</h1>
 
 <p align="center">
-  <strong>Lightweight C++17 video playback for Dear ImGui, powered by FFmpeg and OpenGL.</strong>
+  <strong>Lightweight C++17 video playback for Dear ImGui, powered by FFmpeg.</strong>
 </p>
 
 <p align="center">
@@ -14,14 +14,15 @@
 
 ImVideo accepts local files, HTTP(S) streams, and RTSP sources. It tries
 platform hardware decoders before falling back to software decoding, then
-exposes decoded video through a small pipeline:
+exposes decoded RGBA8 frames through a small pipeline:
 
 ```
-Path or URL -> Player -> Snapshot.frame -> Renderer -> Texture
+Path or URL -> Player -> Snapshot.frame (RGBA8) -> Your Texture / Backend
 ```
 
-The library uses OpenGL for rendering. It does not depend on a window toolkit;
-the host may use GLFW, SDL3, Qt, or another OpenGL context provider.
+The core library does not depend on OpenGL or a window toolkit; upload
+`Frame::data()` with `Frame::width()`, `Frame::height()`, and `Frame::stride()`
+to OpenGL, Vulkan, Metal, Direct3D, SDL, or any other backend.
 
 ## Build and package
 
@@ -37,7 +38,7 @@ The recipe creates `imvideo/x.y.z`. Consumers use the normal Conan CMake flow
 and link `imvideo::imvideo` after `find_package(imvideo CONFIG REQUIRED)`.
 
 For a system build, install FFmpeg 9 development packages, pkg-config,
-OpenGL development headers and Catch2 3.16 or newer. Then run
+and Catch2 3.16 or newer. Then run
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DIMVIDEO_BUILD_TESTS=ON
@@ -45,9 +46,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Add `-DIMVIDEO_TEST_EGL=ON` for the OpenGL upload test. On headless Linux
-with Mesa, run CTest with `EGL_PLATFORM=surfaceless`. The network cancellation
-test opens a temporary loopback socket.
+The network cancellation test opens a temporary loopback socket.
 
 ## Code formatting
 
@@ -102,60 +101,62 @@ Keep the library version in `conanfile.py`, `CMakeLists.txt` and the example rec
 
 ## Playback
 
-Include `<imvideo.hpp>` for the public API. Keep a player and renderer
-alive across UI frames. The renderer needs a current OpenGL context during
-upload and destruction.
+Include `<imvideo.hpp>` for the public API. Keep a `Player` alive across UI
+frames and upload `Snapshot::frame` to your graphics backend whenever the frame
+changes (`frame != last_frame`).
 
 ```cpp
 #include <imvideo.hpp>
 #include <imgui.h>
 
 imvideo::Player player;
-imvideo::Renderer renderer;
+imvideo::Frame last_frame;
 
 // Once, when the user chooses a file or URL
 player.open_async("movie.mp4");
+player.play();
 
 // In the UI loop
 const auto video = player.snapshot();
 if (video.state == imvideo::State::Error) {
     ImGui::TextUnformatted(video.error.c_str());
-} else if (auto image = renderer.update(video.frame)) {
-    ImGui::Image((ImTextureID)image.id, {float(image.width), float(image.height)});
+} else if (video.frame && video.frame != last_frame) {
+    // Upload video.frame.data() (RGBA8, width(), height(), stride()) to your texture
+    last_frame = video.frame;
 }
 ```
 
 For a synchronous startup, `player.open("movie.mp4")` returns a success flag.
-Both opening methods accept local paths, HTTP(S) and RTSP URLs. A new open
-stops and joins the previous session first. `open_async()` runs probing and
-decoder initialization on the playback worker. Track progress through
-`snapshot().state`. A paused open starts decoding when you call `play()`.
+Both opening methods accept local paths, HTTP(S) and RTSP URLs, stop and join
+any previous session first, and enter `Paused` once ready. Calling `play()`
+while `Opening` starts playback automatically as soon as initialization
+completes. `open_async()` runs probing and decoder initialization on the
+playback worker; track progress through `snapshot().state`.
 
 Call controls from one thread. `seek(seconds)` waits for the demuxer and can
 block on an in-flight network read. A second thread may use `close()` to
 interrupt a synchronous open once the state reaches `Opening`.
 
-### Public API changes in 0.3
+### Public API
 
-- Pass paths and URLs directly. The player detects RTSP and selects TCP.
-- Read one `Snapshot` per UI tick. It owns the current `frame`, `error` and
-  `statistics`, together with `state`, `position`, `duration`, `speed`, `volume`,
-  `seekable`, `live`, `audio_enabled` and `audio_sample_rate`. Copying the frame
-  shares its pixels. `Frame::timestamp()` and position use seconds from the
-  start of the input.
+- Pass paths and URLs directly to `open()` / `open_async()`. The player detects
+  RTSP and selects TCP.
+- Configure playback directly on `Player`: `set_volume()`, `set_loop()`,
+  `set_speed()`, and `set_sample_rate()` (volume, loop, and sample rate are
+  retained across opens and take effect immediately).
+- Read one `Snapshot` per UI tick. It owns the current `frame` and `error`,
+  together with `state`, `position`, `duration` (`std::optional<double>`),
+  `speed`, `volume`, `loop`, `seekable`, `live`, and `sample_rate`.
+  Copying `Frame` shares its RGBA8 pixels (`data()`, `width()`, `height()`,
+  `stride()`, `size_bytes()`, `aspect_ratio()`, `timestamp()`).
 - Seekable inputs support 0.25x through 4x playback. Live sources stay at 1x.
   Seeking from `Ended` leaves the player paused at the requested position.
   Playing directly from `Ended` restarts a seekable input.
-- `Renderer::update(frame)` returns a borrowed `Texture` with `id`, `width`,
-  `height` and `aspect_ratio()`. It returns an empty view on empty input or
-  upload failure. Reusing a frame skips all GL calls. Treat the texture as
-  read-only and call `invalidate()` after context loss.
-- Audio is pull-based. Set `OpenOptions::audio_sample_rate` to your audio
-  device's sample rate (for example `48000`) and call `player.read_audio()` from
-  your audio callback. `read_audio()` is lock-free and real-time safe, applies
-  volume, zero-fills any unfilled tail frames, and returns the number of
-  interleaved stereo float32 frames read. Stop calling `read_audio()` before
-  destroying `Player`.
+- Audio is pull-based. Call `player.set_sample_rate(48000)` (before or after
+  opening) and call `player.read_audio()` from your audio callback.
+  `read_audio()` is lock-free and real-time safe, applies volume, zero-fills
+  any unfilled tail frames, and returns the number of interleaved stereo
+  float32 frames read. Stop calling `read_audio()` before destroying `Player`.
 
 ### Scheduling and diagnostics
 
@@ -167,15 +168,11 @@ the internal lock-free ring constrains presentation as frames are pulled through
 `read_audio()`. Before the first audio sample, between audio segments and after
 the audio tail, the steady clock advances video.
 
-Audio is optional. Set `OpenOptions::audio_sample_rate` to a positive rate to
-enable decoding, tempo filtering and stereo resampling. Set `fail_on_audio_error`
-to report decoder or configuration failures. Without an audio stream, video
+Audio is optional. Call `set_sample_rate()` with a positive rate to enable
+decoding, tempo filtering and stereo resampling. Without an audio stream, video
 still plays. The worker drains buffered samples before ending or looping finite
 media. Speed changes with audio seek back to the presented position and rebuild
 the tempo filter.
 
-Enable `collect_statistics` to read `player.snapshot().statistics`. Counters cover
-decoded frames, CPU conversions and frames discarded before conversion.
-`decode_ms` and `display_ms` measure elapsed video processing time and exclude
-presentation waits and OpenGL uploads. Hardware frames are downloaded for
-CPU conversion to RGBA. A retained `Frame` stays valid after closing the player.
+Hardware frames are downloaded for CPU conversion to RGBA. A retained `Frame`
+stays valid after closing the player.

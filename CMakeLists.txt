@@ -13,11 +13,9 @@ else()
     set(media_libs PkgConfig::FFMPEG)
 endif()
 find_package(Threads REQUIRED)
-find_package(OpenGL REQUIRED)
 
 add_library(imvideo
     src/player.cpp
-    src/renderer.cpp
     src/playback/scheduler.cpp
     src/media/input.cpp
     src/media/audio.cpp
@@ -33,7 +31,6 @@ target_link_libraries(imvideo
     PRIVATE
         ${media_libs}
         Threads::Threads
-        OpenGL::GL
 )
 if(WIN32)
     target_link_libraries(imvideo PRIVATE ws2_32)
@@ -78,12 +75,6 @@ if(IMVIDEO_BUILD_TESTS)
         IMVIDEO_TEST_ROTATED="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/rotated.mkv")
     if(WIN32)
         target_link_libraries(imvideo_component_tests PRIVATE ws2_32)
-    endif()
-    option(IMVIDEO_TEST_EGL "Exercise texture uploads with an EGL pbuffer" OFF)
-    if(IMVIDEO_TEST_EGL)
-        find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
-        target_sources(imvideo_component_tests PRIVATE tests/component/renderer_test.cpp)
-        target_link_libraries(imvideo_component_tests PRIVATE OpenGL::EGL OpenGL::GL)
     endif()
     catch_discover_tests(imvideo_component_tests
         TEST_PREFIX "component: "

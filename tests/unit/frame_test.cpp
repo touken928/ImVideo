@@ -6,8 +6,12 @@ TEST_CASE("A default frame is empty", "[frame]") {
     const imvideo::Frame frame;
 
     REQUIRE_FALSE(frame);
+    REQUIRE(frame.data() == nullptr);
     REQUIRE(frame.width() == 0);
     REQUIRE(frame.height() == 0);
+    REQUIRE(frame.stride() == 0);
+    REQUIRE(frame.size_bytes() == 0);
+    REQUIRE(frame.aspect_ratio() == 0.0F);
     REQUIRE(frame.timestamp() == 0);
 }
 
@@ -19,17 +23,4 @@ TEST_CASE("Empty frames remain empty when copied", "[frame]") {
     REQUIRE_FALSE(copy);
     REQUIRE(original == copy);
     REQUIRE_FALSE(original != copy);
-}
-
-TEST_CASE("Renderer invalidation is safe without a graphics context", "[renderer]") {
-    imvideo::Renderer renderer;
-    renderer.invalidate();
-    renderer.invalidate();
-
-    const auto view = renderer.update({});
-    REQUIRE_FALSE(view);
-    REQUIRE(view.id == 0);
-    REQUIRE(view.width == 0);
-    REQUIRE(view.height == 0);
-    REQUIRE(view.aspect_ratio() == 0);
 }

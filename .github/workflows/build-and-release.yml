@@ -43,13 +43,9 @@ jobs:
           - target: linux-x86_64
             conan_os: Linux
             zig_target: x86_64-linux-gnu.2.39
-            conan_args: >-
-              --conf tools.system.package_manager:mode=install
-              --conf tools.system.package_manager:sudo=True
           - target: windows-x86_64
             conan_os: Windows
             zig_target: x86_64-windows-gnu
-            conan_args: ""
 
     steps:
       - uses: actions/checkout@v6
@@ -69,7 +65,6 @@ jobs:
           zig_bin="${{ runner.temp }}/zig-bin"
           mkdir -p "$zig_bin" "${{ env.CONAN_HOME }}/profiles"
 
-          extra_conf=""
           if [[ "${{ matrix.conan_os }}" == "Linux" ]]; then
             # Zig's glibc stub exposes legacy sysctl (FFmpeg sets HAVE_SYSCTL=1)
             # while glibc 2.32+ removed <sys/sysctl.h>; also expose Ubuntu multiarch paths.
@@ -78,7 +73,6 @@ jobs:
             : > "$zig_sysinc/sys/sysctl.h"
             inc_flags="-idirafter /usr/include/x86_64-linux-gnu -idirafter /usr/include -idirafter $zig_sysinc"
             link_flags="-L/usr/lib/x86_64-linux-gnu -Wl,--allow-shlib-undefined"
-            extra_conf='tools.cmake.cmaketoolchain:extra_variables={"CMAKE_LIBRARY_PATH":"/usr/lib/x86_64-linux-gnu","CMAKE_LIBRARY_ARCHITECTURE":"x86_64-linux-gnu","IMVIDEO_TEST_EGL":true}'
             for pair in "cc:cc" "cxx:c++"; do
               cat > "$zig_bin/${pair%%:*}" <<EOF
           #!/usr/bin/env bash
@@ -111,7 +105,6 @@ jobs:
           [conf]
           tools.cmake.cmaketoolchain:generator=Ninja
           tools.build:compiler_executables={"c":"$zig_bin/cc","cpp":"$zig_bin/cxx"}
-          $extra_conf
 
           [buildenv]
           CC=$zig_bin/cc
@@ -131,12 +124,9 @@ jobs:
             conan-v2-${{ matrix.target }}-zig-${{ env.ZIG_VERSION }}-conan-${{ env.CONAN_VERSION }}-
 
       - name: Build, test, and package imvideo
-        env:
-          EGL_PLATFORM: surfaceless
-          LIBGL_ALWAYS_SOFTWARE: "1"
         run: >-
           conan create . -pr:b default -pr:h zig
-          --options "*:shared=False" --build=missing ${{ matrix.conan_args }}
+          --options "*:shared=False" --build=missing
 
       - name: Build and package Windows implayer
         if: matrix.target == 'windows-x86_64' && startsWith(github.ref, 'refs/tags/v')

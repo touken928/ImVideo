@@ -115,14 +115,12 @@ std::size_t drain_audio(imvideo::Player &player) {
 
 } // namespace
 
-TEST_CASE("Player decodes a local image and retains the frame", "[player][decode]") {
+TEST_CASE("Player decodes a local image and exposes RGBA pixels", "[player][decode]") {
     imvideo::Player player;
-    imvideo::OpenOptions options;
-    options.autoplay = false;
 
-    REQUIRE(player.open(IMVIDEO_TEST_IMAGE, options));
+    REQUIRE(player.open(IMVIDEO_TEST_IMAGE));
     REQUIRE(player.snapshot().state == imvideo::State::Paused);
-    REQUIRE_FALSE(player.snapshot().audio_enabled);
+    REQUIRE_FALSE(player.snapshot().has_audio());
     REQUIRE_FALSE(player.snapshot().live);
     REQUIRE_FALSE(player.snapshot().frame);
 
@@ -133,31 +131,35 @@ TEST_CASE("Player decodes a local image and retains the frame", "[player][decode
     const auto copied = retained;
     REQUIRE(retained == copied);
     REQUIRE(retained != imvideo::Frame{});
+    REQUIRE(retained.data() != nullptr);
     REQUIRE(retained.width() == 8);
     REQUIRE(retained.height() == 8);
+    REQUIRE(retained.stride() >= 8 * 4);
+    REQUIRE(retained.size_bytes() == static_cast<std::size_t>(retained.stride()) * 8);
+    REQUIRE(retained.aspect_ratio() == 1.0F);
     const auto retained_time = retained.timestamp();
 
     player.close();
     REQUIRE(player.snapshot().state == imvideo::State::Idle);
     REQUIRE_FALSE(player.snapshot().frame);
     REQUIRE(retained);
+    REQUIRE(retained.data() != nullptr);
     REQUIRE(retained.width() == 8);
     REQUIRE(retained.height() == 8);
     REQUIRE(retained.timestamp() == retained_time);
 
     REQUIRE(player.open(IMVIDEO_TEST_IMAGE));
+    player.play();
     REQUIRE(wait_until([&player] { return static_cast<bool>(player.snapshot().frame); }));
     REQUIRE(retained != player.snapshot().frame);
 }
 
 TEST_CASE("A video-only source does not enable audio", "[player][audio]") {
-    imvideo::OpenOptions options;
-    options.audio_sample_rate = 48000;
-
     imvideo::Player player;
-    REQUIRE(player.open(IMVIDEO_TEST_IMAGE, options));
-    REQUIRE_FALSE(player.snapshot().audio_enabled);
-    REQUIRE(player.snapshot().audio_sample_rate == 0);
+    REQUIRE(player.set_sample_rate(48000));
+    REQUIRE(player.open(IMVIDEO_TEST_IMAGE));
+    REQUIRE_FALSE(player.snapshot().has_audio());
+    REQUIRE(player.snapshot().sample_rate == 0);
 
     float samples[16];
     std::fill(std::begin(samples), std::end(samples), 1.0F);
@@ -170,33 +172,10 @@ TEST_CASE("A video-only source does not enable audio", "[player][audio]") {
     player.close();
 }
 
-TEST_CASE("Audio initialization failures can be reported instead of playing silently", "[player][audio]") {
-    imvideo::OpenOptions options;
-    options.audio_sample_rate = -1;
-    options.autoplay = false;
-    imvideo::Player player;
-
-    REQUIRE(player.open(IMVIDEO_TEST_CLIP, options));
-    REQUIRE_FALSE(player.snapshot().audio_enabled);
-    player.close();
-
-    options.fail_on_audio_error = true;
-    REQUIRE_FALSE(player.open(IMVIDEO_TEST_CLIP, options));
-    REQUIRE(player.snapshot().state == imvideo::State::Error);
-    REQUIRE(player.snapshot().error.find("audio") != std::string::npos);
-    player.close();
-
-    options.audio_sample_rate = 48000;
-    REQUIRE(player.open(IMVIDEO_TEST_WIDE, options));
-    REQUIRE_FALSE(player.snapshot().audio_enabled);
-}
-
 TEST_CASE("Playback speed follows source capabilities and limits", "[player][speed]") {
-    imvideo::OpenOptions options;
-    options.autoplay = false;
     imvideo::Player player;
 
-    REQUIRE(player.open(IMVIDEO_TEST_IMAGE, options));
+    REQUIRE(player.open(IMVIDEO_TEST_IMAGE));
     REQUIRE_FALSE(player.set_speed(0.1));
     REQUIRE_FALSE(player.set_speed(8.0));
     REQUIRE_FALSE(player.set_speed(std::numeric_limits<double>::quiet_NaN()));
@@ -232,9 +211,7 @@ TEST_CASE("Opening a missing file reports an error", "[player][error]") {
 TEST_CASE("Close after pause returns and playback can restart", "[player][lifecycle]") {
     for (int attempt = 0; attempt < 25; ++attempt) {
         imvideo::Player repeated;
-        imvideo::OpenOptions paused;
-        paused.autoplay = false;
-        REQUIRE(repeated.open(IMVIDEO_TEST_IMAGE, paused));
+        REQUIRE(repeated.open(IMVIDEO_TEST_IMAGE));
         repeated.play();
         repeated.pause();
         repeated.close();
@@ -242,14 +219,12 @@ TEST_CASE("Close after pause returns and playback can restart", "[player][lifecy
     }
 
     imvideo::Player player;
-    imvideo::OpenOptions options;
-    options.autoplay = false;
-    REQUIRE(player.open(IMVIDEO_TEST_IMAGE, options));
+    REQUIRE(player.open(IMVIDEO_TEST_IMAGE));
     REQUIRE(player.snapshot().state == imvideo::State::Paused);
     player.close();
     REQUIRE(player.snapshot().state == imvideo::State::Idle);
 
-    REQUIRE(player.open(IMVIDEO_TEST_IMAGE, options));
+    REQUIRE(player.open(IMVIDEO_TEST_IMAGE));
     REQUIRE(player.snapshot().state == imvideo::State::Paused);
     player.close();
     REQUIRE(player.snapshot().state == imvideo::State::Idle);
@@ -258,28 +233,29 @@ TEST_CASE("Close after pause returns and playback can restart", "[player][lifecy
 TEST_CASE("Playback reaches the end of a finite clip", "[player][timeline]") {
     imvideo::Player player;
     REQUIRE(player.open(IMVIDEO_TEST_CLIP));
-    REQUIRE(player.snapshot().duration > 1.8);
-    REQUIRE(player.snapshot().duration < 2.2);
+    REQUIRE(player.snapshot().duration.has_value());
+    REQUIRE(*player.snapshot().duration > 1.8);
+    REQUIRE(*player.snapshot().duration < 2.2);
 
+    player.play();
     REQUIRE(
         wait_until([&player] { return player.snapshot().state == imvideo::State::Ended; }, std::chrono::seconds(5)));
-    UNSCOPED_INFO("position=" << player.snapshot().position << " duration=" << player.snapshot().duration);
+    UNSCOPED_INFO("position=" << player.snapshot().position << " duration=" << *player.snapshot().duration);
     // The last frame PTS is one frame before the container duration.
-    REQUIRE(player.snapshot().position + 0.12 >= player.snapshot().duration);
+    REQUIRE(player.snapshot().position + 0.12 >= *player.snapshot().duration);
 }
 
 TEST_CASE("Closing an ended player permits reopening", "[player][lifecycle]") {
     imvideo::Player player;
     REQUIRE(player.open(IMVIDEO_TEST_CLIP));
+    player.play();
     REQUIRE(
         wait_until([&player] { return player.snapshot().state == imvideo::State::Ended; }, std::chrono::seconds(5)));
 
     player.close();
     REQUIRE(player.snapshot().state == imvideo::State::Idle);
     REQUIRE_FALSE(player.snapshot().frame);
-    imvideo::OpenOptions still_options;
-    still_options.autoplay = false;
-    REQUIRE(player.open(IMVIDEO_TEST_IMAGE, still_options));
+    REQUIRE(player.open(IMVIDEO_TEST_IMAGE));
     REQUIRE(player.snapshot().state == imvideo::State::Paused);
     player.play();
     REQUIRE(wait_until([&player] { return static_cast<bool>(player.snapshot().frame); }));
@@ -288,10 +264,8 @@ TEST_CASE("Closing an ended player permits reopening", "[player][lifecycle]") {
 }
 
 TEST_CASE("Changing speed at a seeked position while paused is retained on resume", "[player][speed][timeline]") {
-    imvideo::OpenOptions options;
-    options.autoplay = false;
     imvideo::Player player;
-    REQUIRE(player.open(IMVIDEO_TEST_CLIP, options));
+    REQUIRE(player.open(IMVIDEO_TEST_CLIP));
     REQUIRE(player.seek(1.0));
     REQUIRE(player.snapshot().state == imvideo::State::Paused);
     REQUIRE(player.snapshot().position == 1.0);
@@ -325,10 +299,8 @@ TEST_CASE("Changing speed at a seeked position while paused is retained on resum
 }
 
 TEST_CASE("Seek presents the requested media time", "[player][timeline]") {
-    imvideo::OpenOptions options;
-    options.autoplay = false;
     imvideo::Player player;
-    REQUIRE(player.open(IMVIDEO_TEST_CLIP, options));
+    REQUIRE(player.open(IMVIDEO_TEST_CLIP));
     REQUIRE(player.snapshot().seekable);
     REQUIRE(player.seek(1.0));
 
@@ -339,12 +311,11 @@ TEST_CASE("Seek presents the requested media time", "[player][timeline]") {
 }
 
 TEST_CASE("Position is relative to a non-zero input start time", "[player][timeline]") {
-    imvideo::OpenOptions options;
-    options.autoplay = false;
     imvideo::Player player;
-    REQUIRE(player.open(IMVIDEO_TEST_OFFSET, options));
-    REQUIRE(player.snapshot().duration > 1.5);
-    REQUIRE(player.snapshot().duration < 2.5);
+    REQUIRE(player.open(IMVIDEO_TEST_OFFSET));
+    REQUIRE(player.snapshot().duration.has_value());
+    REQUIRE(*player.snapshot().duration > 1.5);
+    REQUIRE(*player.snapshot().duration < 2.5);
     REQUIRE_FALSE(player.snapshot().live);
 
     player.play();
@@ -354,10 +325,10 @@ TEST_CASE("Position is relative to a non-zero input start time", "[player][timel
 }
 
 TEST_CASE("A looping clip restarts instead of ending", "[player][timeline]") {
-    imvideo::OpenOptions options;
-    options.loop = true;
     imvideo::Player player;
-    REQUIRE(player.open(IMVIDEO_TEST_CLIP, options));
+    player.set_loop(true);
+    REQUIRE(player.open(IMVIDEO_TEST_CLIP));
+    player.play();
 
     bool saw_late_position = false;
     REQUIRE(wait_until(
@@ -370,12 +341,12 @@ TEST_CASE("A looping clip restarts instead of ending", "[player][timeline]") {
 }
 
 TEST_CASE("Player produces audio samples from a clip", "[player][audio]") {
-    imvideo::OpenOptions options;
-    options.audio_sample_rate = 48000;
     imvideo::Player player;
-    REQUIRE(player.open(IMVIDEO_TEST_CLIP, options));
-    REQUIRE(player.snapshot().audio_enabled);
-    REQUIRE(player.snapshot().audio_sample_rate == 48000);
+    REQUIRE(player.set_sample_rate(48000));
+    REQUIRE(player.open(IMVIDEO_TEST_CLIP));
+    REQUIRE(player.snapshot().has_audio());
+    REQUIRE(player.snapshot().sample_rate == 48000);
+    player.play();
     std::size_t frames = 0;
     REQUIRE(wait_until([&] {
         frames += drain_audio(player);
@@ -391,10 +362,10 @@ TEST_CASE("Player produces audio samples from a clip", "[player][audio]") {
 }
 
 TEST_CASE("Audio filters and queued samples drain before playback ends", "[player][audio][sync]") {
-    imvideo::OpenOptions options;
-    options.audio_sample_rate = 48000;
     imvideo::Player player;
-    REQUIRE(player.open(IMVIDEO_TEST_CLIP, options));
+    REQUIRE(player.set_sample_rate(48000));
+    REQUIRE(player.open(IMVIDEO_TEST_CLIP));
+    player.play();
     std::size_t total_frames = 0;
     REQUIRE(wait_until([&] {
         total_frames += drain_audio(player);
@@ -406,12 +377,10 @@ TEST_CASE("Audio filters and queued samples drain before playback ends", "[playe
 
 TEST_CASE("Audio tempo tails do not stall video near end of input", "[player][audio][speed][sync]") {
     for (const bool loop : {false, true}) {
-        imvideo::OpenOptions options;
-        options.audio_sample_rate = 48000;
-        options.autoplay = false;
-        options.loop = loop;
         imvideo::Player player;
-        REQUIRE(player.open(IMVIDEO_TEST_CLIP, options));
+        REQUIRE(player.set_sample_rate(48000));
+        player.set_loop(loop);
+        REQUIRE(player.open(IMVIDEO_TEST_CLIP));
         REQUIRE(player.seek(1.8));
         REQUIRE(player.set_speed(4.0));
         player.play();
@@ -425,11 +394,11 @@ TEST_CASE("Audio tempo tails do not stall video near end of input", "[player][au
 }
 
 TEST_CASE("Video does not run ahead of a stalled audio clock", "[player][sync]") {
-    imvideo::OpenOptions options;
-    options.audio_sample_rate = 48000;
     imvideo::Player player;
-    REQUIRE(player.open(IMVIDEO_TEST_CLIP, options));
-    REQUIRE(player.snapshot().audio_enabled);
+    REQUIRE(player.set_sample_rate(48000));
+    REQUIRE(player.open(IMVIDEO_TEST_CLIP));
+    REQUIRE(player.snapshot().has_audio());
+    player.play();
 
     std::this_thread::sleep_for(std::chrono::milliseconds(700));
     UNSCOPED_INFO("position=" << player.snapshot().position);
@@ -440,12 +409,12 @@ TEST_CASE("Video does not run ahead of a stalled audio clock", "[player][sync]")
 
 TEST_CASE("Changing speed flushes queued audio and follows newly consumed samples", "[player][speed][sync]") {
     for (const double speed : {0.5, 2.0}) {
-        imvideo::OpenOptions options;
-        options.audio_sample_rate = 48000;
         imvideo::Player player;
-        REQUIRE(player.open(IMVIDEO_TEST_CLIP, options));
-        REQUIRE(player.snapshot().audio_enabled);
+        REQUIRE(player.set_sample_rate(48000));
+        REQUIRE(player.open(IMVIDEO_TEST_CLIP));
+        REQUIRE(player.snapshot().has_audio());
         REQUIRE(player.snapshot().seekable);
+        player.play();
 
         // Let the decoder fill its bounded audio lead before changing speed.
         REQUIRE(wait_until([&player] { return static_cast<bool>(player.snapshot().frame); }));
@@ -496,6 +465,7 @@ TEST_CASE("Replacing a stalled async open cancels the old session", "[player][li
     REQUIRE(player.snapshot().state == imvideo::State::Opening);
     player.set_volume(0.25F);
     player.open_async(IMVIDEO_TEST_IMAGE);
+    player.play();
     REQUIRE(wait_until([&] { return player.snapshot().state == imvideo::State::Ended; }));
     const auto snapshot = player.snapshot();
     REQUIRE(snapshot.frame.width() == 8);
@@ -504,10 +474,8 @@ TEST_CASE("Replacing a stalled async open cancels the old session", "[player][li
 }
 
 TEST_CASE("Anamorphic video uses display dimensions", "[player][display]") {
-    imvideo::OpenOptions options;
-    options.autoplay = false;
     imvideo::Player player;
-    REQUIRE(player.open(IMVIDEO_TEST_WIDE, options));
+    REQUIRE(player.open(IMVIDEO_TEST_WIDE));
     player.play();
     REQUIRE(wait_until([&player] { return static_cast<bool>(player.snapshot().frame); }));
     REQUIRE(player.snapshot().frame.width() == 320);
@@ -515,10 +483,8 @@ TEST_CASE("Anamorphic video uses display dimensions", "[player][display]") {
 }
 
 TEST_CASE("Rotated video uses display dimensions", "[player][display]") {
-    imvideo::OpenOptions options;
-    options.autoplay = false;
     imvideo::Player player;
-    REQUIRE(player.open(IMVIDEO_TEST_ROTATED, options));
+    REQUIRE(player.open(IMVIDEO_TEST_ROTATED));
     player.play();
     REQUIRE(wait_until([&player] { return static_cast<bool>(player.snapshot().frame); }));
     REQUIRE(player.snapshot().frame.width() == 120);
@@ -529,36 +495,27 @@ TEST_CASE("Player can reopen a source after closing", "[player][lifecycle]") {
     imvideo::Player player;
 
     REQUIRE(player.open(IMVIDEO_TEST_IMAGE));
+    player.play();
     REQUIRE(wait_until([&player] { return static_cast<bool>(player.snapshot().frame); }));
     player.close();
 
     REQUIRE(player.open(IMVIDEO_TEST_IMAGE));
+    player.play();
     REQUIRE(wait_until([&player] { return static_cast<bool>(player.snapshot().frame); }));
     player.close();
     REQUIRE(player.snapshot().state == imvideo::State::Idle);
 }
 
-TEST_CASE("Playback statistics are opt-in and reset on close", "[player][display]") {
+TEST_CASE("Retained frames remain valid after closing the player", "[player][display]") {
     imvideo::Player player;
     REQUIRE(player.open(IMVIDEO_TEST_CLIP));
+    player.play();
     REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
-    REQUIRE(player.snapshot().statistics.decoded_frames == 0);
-    player.close();
-
-    imvideo::OpenOptions options;
-    options.collect_statistics = true;
-    REQUIRE(player.open(IMVIDEO_TEST_CLIP, options));
-    REQUIRE(wait_until([&] { return player.snapshot().statistics.cpu_converted_frames > 1; }));
     player.pause();
-    const auto stats = player.snapshot().statistics;
-    REQUIRE(stats.decoded_frames >= stats.cpu_converted_frames);
-    REQUIRE(stats.decode_ms > 0.0);
-    REQUIRE(stats.display_ms > 0.0);
     const auto retained = player.snapshot().frame;
     player.close();
-    REQUIRE(player.snapshot().statistics.decoded_frames == 0);
-    REQUIRE(player.snapshot().statistics.display_ms == 0.0);
     // Pool destruction must not invalidate frames retained by a consumer.
+    REQUIRE(retained.data() != nullptr);
     REQUIRE(retained.width() > 0);
     REQUIRE(retained.height() > 0);
 }
@@ -566,11 +523,11 @@ TEST_CASE("Playback statistics are opt-in and reset on close", "[player][display
 TEST_CASE("Playback crosses a delayed audio start and a gap in audio PTS", "[player][sync]") {
     for (const auto *path : {IMVIDEO_TEST_DELAYED, IMVIDEO_TEST_GAP}) {
         CAPTURE(path);
-        imvideo::OpenOptions options;
-        options.audio_sample_rate = 48000;
         imvideo::Player player;
-        REQUIRE(player.open(path, options));
-        REQUIRE(player.snapshot().audio_enabled);
+        REQUIRE(player.set_sample_rate(48000));
+        REQUIRE(player.open(path));
+        REQUIRE(player.snapshot().has_audio());
+        player.play();
         std::size_t total_frames = 0;
         REQUIRE(wait_until(
             [&] {
@@ -587,21 +544,19 @@ TEST_CASE("Playback crosses a delayed audio start and a gap in audio PTS", "[pla
 TEST_CASE("Seeking after EOF preserves the new position on play", "[player][timeline]") {
     imvideo::Player player;
     REQUIRE(player.open(IMVIDEO_TEST_CLIP));
+    player.play();
     REQUIRE(wait_until([&] { return player.snapshot().state == imvideo::State::Ended; }));
     REQUIRE(player.seek(1.0));
     REQUIRE(player.snapshot().state == imvideo::State::Paused);
     player.play();
-    REQUIRE(wait_until([&] { return static_cast<bool>(player.snapshot().frame); }));
+    REQUIRE(wait_until([&player] { return static_cast<bool>(player.snapshot().frame); }));
     REQUIRE(player.snapshot().position >= 1.0);
 }
 
 TEST_CASE("Async open owns its arguments and publishes a coherent snapshot", "[player][async]") {
     imvideo::Player player;
     {
-        imvideo::OpenOptions options;
-        options.autoplay = false;
-        options.collect_statistics = true;
-        player.open_async(std::string(IMVIDEO_TEST_OFFSET), options);
+        player.open_async(std::string(IMVIDEO_TEST_OFFSET));
     }
     REQUIRE(wait_until([&] { return player.snapshot().state == imvideo::State::Paused; }));
     player.play();
@@ -610,7 +565,6 @@ TEST_CASE("Async open owns its arguments and publishes a coherent snapshot", "[p
     player.close();
     REQUIRE(saved.frame);
     REQUIRE(saved.position == saved.frame.timestamp());
-    REQUIRE(saved.statistics.cpu_converted_frames > 0);
     REQUIRE(saved.error.empty());
     REQUIRE_FALSE(player.snapshot().frame);
 }
@@ -622,9 +576,41 @@ TEST_CASE("Async open reports failure and supports immediate replacement", "[pla
     const auto failed = player.snapshot();
     player.open_async(IMVIDEO_TEST_CLIP);
     player.open_async(IMVIDEO_TEST_IMAGE);
+    player.play();
     REQUIRE(wait_until([&] { return player.snapshot().state == imvideo::State::Ended; }));
     const auto image = player.snapshot();
     REQUIRE(image.frame.width() == 8);
     REQUIRE(image.error.empty());
     REQUIRE_FALSE(failed.error.empty());
+}
+
+TEST_CASE("Sample rate can be changed dynamically after opening", "[player][audio]") {
+    imvideo::Player player;
+    REQUIRE(player.open(IMVIDEO_TEST_CLIP));
+    REQUIRE_FALSE(player.snapshot().has_audio());
+    REQUIRE(player.snapshot().sample_rate == 0);
+
+    REQUIRE(player.set_sample_rate(48000));
+    REQUIRE(player.snapshot().has_audio());
+    REQUIRE(player.snapshot().sample_rate == 48000);
+
+    player.play();
+    std::size_t frames = 0;
+    REQUIRE(wait_until([&] {
+        frames += drain_audio(player);
+        return frames > 0;
+    }));
+
+    REQUIRE(player.set_sample_rate(44100));
+    REQUIRE(player.snapshot().sample_rate == 44100);
+    std::size_t reconfigured_frames = 0;
+    REQUIRE(wait_until([&] {
+        reconfigured_frames += drain_audio(player);
+        return reconfigured_frames > 0;
+    }));
+
+    REQUIRE(player.set_sample_rate(0));
+    REQUIRE_FALSE(player.snapshot().has_audio());
+    REQUIRE(player.snapshot().sample_rate == 0);
+    player.close();
 }

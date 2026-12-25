@@ -15,7 +15,79 @@
 #include <cstdint>
 #include <cstdio>
 
+#ifndef GL_UNPACK_ROW_LENGTH
+#define GL_UNPACK_ROW_LENGTH 0x0CF2
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F
+#endif
+
 namespace {
+
+class VideoTexture {
+public:
+    VideoTexture() = default;
+    ~VideoTexture() {
+        reset();
+    }
+
+    VideoTexture(const VideoTexture &) = delete;
+    VideoTexture &operator=(const VideoTexture &) = delete;
+
+    void reset() noexcept {
+        if (id_ != 0) {
+            glDeleteTextures(1, &id_);
+            id_ = 0;
+        }
+        width_ = height_ = 0;
+        last_frame_ = {};
+    }
+
+    bool update(const imvideo::Frame &frame) {
+        if (!frame) return false;
+        if (frame == last_frame_) return id_ != 0;
+        if (frame.stride() % 4 != 0) return false;
+        if (id_ == 0) {
+            glGenTextures(1, &id_);
+            if (id_ == 0) return false;
+            glBindTexture(GL_TEXTURE_2D, id_);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, id_);
+        }
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, frame.stride() / 4);
+        if (frame.width() != width_ || frame.height() != height_) {
+            width_ = frame.width();
+            height_ = frame.height();
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width_, height_, 0, GL_RGBA, GL_UNSIGNED_BYTE, frame.data());
+        } else {
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width_, height_, GL_RGBA, GL_UNSIGNED_BYTE, frame.data());
+        }
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        last_frame_ = frame;
+        return true;
+    }
+
+    [[nodiscard]] explicit operator bool() const noexcept {
+        return id_ != 0;
+    }
+    [[nodiscard]] GLuint id() const noexcept {
+        return id_;
+    }
+    [[nodiscard]] float aspect_ratio() const noexcept {
+        return height_ > 0 ? static_cast<float>(width_) / static_cast<float>(height_) : 0.0F;
+    }
+
+private:
+    GLuint id_ = 0;
+    int width_ = 0;
+    int height_ = 0;
+    imvideo::Frame last_frame_;
+};
 
 class AudioOutput {
 public:
@@ -241,9 +313,9 @@ void draw_controls(imvideo::Player &player, const imvideo::Snapshot &status, boo
         player.set_volume(volume_percent / 100.0F);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Volume");
 
-    if (status.seekable) {
+    if (status.seekable && status.duration) {
         ImGui::SameLine();
-        const float duration = static_cast<float>(status.duration);
+        const float duration = static_cast<float>(*status.duration);
         if (!seeking) seek_position = static_cast<float>(status.position);
         char position_format[48]{};
         std::snprintf(position_format, sizeof(position_format), "%%.1f / %.1f s", duration);
@@ -291,10 +363,10 @@ int main(int argc, char **argv) {
 
     imvideo::Player player;
     AudioOutput audio(player);
-    imvideo::Renderer renderer;
-    imvideo::OpenOptions options;
-    options.audio_sample_rate = audio.sample_rate();
-    player.open_async(argv[1], options);
+    VideoTexture texture;
+    player.set_sample_rate(audio.sample_rate());
+    player.open_async(argv[1]);
+    player.play();
 
     bool player_window_open = true;
     bool seeking = false;
@@ -326,7 +398,9 @@ int main(int argc, char **argv) {
                 ImGui::TextUnformatted("Opening video...");
             } else {
                 draw_controls(player, status, seeking, seek_position);
-                if (const auto texture = renderer.update(status.frame)) {
+                if (status.frame && !texture.update(status.frame)) {
+                    ImGui::TextUnformatted("Video texture upload failed");
+                } else if (texture) {
                     const ImVec2 available = ImGui::GetContentRegionAvail();
                     const float aspect = texture.aspect_ratio();
                     const float width = std::min(available.x, available.y * aspect);
@@ -335,10 +409,8 @@ int main(int argc, char **argv) {
                         const ImVec2 origin = ImGui::GetCursorScreenPos();
                         ImGui::SetCursorScreenPos(
                             {origin.x + (available.x - width) * 0.5F, origin.y + (available.y - height) * 0.5F});
-                        ImGui::Image((ImTextureID)texture.id, {width, height});
+                        ImGui::Image((ImTextureID)(std::uintptr_t)texture.id(), {width, height});
                     }
-                } else if (status.frame) {
-                    ImGui::TextUnformatted("Video texture upload failed");
                 }
             }
         }
@@ -356,7 +428,7 @@ int main(int argc, char **argv) {
     }
 
     player.close();
-    renderer = {};
+    texture.reset();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();

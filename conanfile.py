@@ -2,7 +2,6 @@ from conan import ConanFile
 from conan.tools.build import can_run
 from conan.tools.cmake import CMake, CMakeDeps, CMakeToolchain, cmake_layout
 from conan.tools.files import copy
-from conan.tools.system.package_manager import Apt
 import os
 
 
@@ -11,8 +10,8 @@ class ImvideoConan(ConanFile):
     version = "0.3.0"
     package_type = "library"
     license = "Apache-2.0"
-    description = "A lightweight Dear ImGui video playback library"
-    topics = ("video", "imgui", "ffmpeg", "opengl")
+    description = "A lightweight C++17 video playback library"
+    topics = ("video", "imgui", "ffmpeg")
     settings = "os", "arch", "compiler", "build_type"
     options = {"shared": [True, False], "fPIC": [True, False]}
     default_options = {
@@ -56,10 +55,6 @@ class ImvideoConan(ConanFile):
         if self._build_tests:
             self.test_requires("catch2/3.16.1")
 
-    def system_requirements(self):
-        if self.settings.os == "Linux":
-            Apt(self).install(["libgl1-mesa-dev"], update=True, check=True)
-
     def config_options(self):
         if self.settings.os == "Windows":
             self.options.rm_safe("fPIC")
@@ -101,9 +96,5 @@ class ImvideoConan(ConanFile):
 
     def package_info(self):
         self.cpp_info.libs = ["imvideo"]
-        if self.settings.os == "Macos":
-            self.cpp_info.frameworks = ["OpenGL"]
-        elif self.settings.os == "Linux":
-            self.cpp_info.system_libs = ["GL"]
-        elif self.settings.os == "Windows":
-            self.cpp_info.system_libs = ["opengl32", "ws2_32"]
+        if self.settings.os == "Windows":
+            self.cpp_info.system_libs = ["ws2_32"]

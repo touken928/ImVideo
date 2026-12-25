@@ -11,29 +11,18 @@ constexpr double max_buffer = 0.5;
 constexpr double timestamp_slack = 0.0005;
 constexpr double poll_interval = 0.005;
 constexpr double gap_threshold = 0.05;
-
-template <class Action>
-void measure(bool enabled, double &elapsed, Action action) {
-    if (!enabled) return action();
-    const auto start = Clock::now();
-    action();
-    elapsed += std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-}
 } // namespace
 
-PlaybackScheduler::PlaybackScheduler(const std::string &uri, const OpenOptions &options, AudioBuffer &audio_buffer,
+PlaybackScheduler::PlaybackScheduler(const std::string &uri, int sample_rate, AudioBuffer &audio_buffer,
                                      std::atomic<bool> &stop)
-    : media_(uri, stop), collect_(options.collect_statistics) {
+    : media_(uri, stop), audio_buffer_(audio_buffer) {
     if (!packet_ || !video_.frame || !sound_.frame) throw std::bad_alloc();
-    if (options.audio_sample_rate != 0) {
+    if (sample_rate > 0) {
         try {
-            if (options.audio_sample_rate < 0) throw std::runtime_error("invalid audio sample rate");
             media_.open_audio();
-            if (media_.audio_codec() && !audio_.open(media_.audio_codec(), audio_buffer, options.audio_sample_rate, 1))
+            if (media_.audio_codec() && !audio_.open(media_.audio_codec(), audio_buffer_, sample_rate, 1))
                 throw std::runtime_error("cannot open audio output");
-        } catch (const std::runtime_error &ex) {
-            if (options.fail_on_audio_error)
-                throw std::runtime_error(std::string("audio initialization failed: ") + ex.what());
+        } catch (const std::runtime_error &) {
             audio_.close();
             media_.disable_audio();
         }
@@ -41,15 +30,52 @@ PlaybackScheduler::PlaybackScheduler(const std::string &uri, const OpenOptions &
     clock_.reset(0, 1, Clock::now());
 }
 
-Snapshot PlaybackScheduler::initial_status(bool autoplay) const {
+Snapshot PlaybackScheduler::initial_status() const {
     Snapshot status;
-    status.state = autoplay ? State::Playing : State::Paused;
-    status.duration = media_.duration();
+    status.state = State::Paused;
+    if (media_.duration() > 0) status.duration = media_.duration();
     status.seekable = media_.seekable();
     status.live = media_.live();
-    status.audio_enabled = audio_.opened();
-    status.audio_sample_rate = audio_.sample_rate();
+    status.sample_rate = audio_.sample_rate();
     return status;
+}
+
+int PlaybackScheduler::set_sample_rate(int sample_rate, double speed) {
+    if (sample_rate == audio_.sample_rate()) return audio_.sample_rate();
+    audio_.close();
+    sound_.clear();
+    drained_ = false;
+    if (sample_rate <= 0) {
+        media_.disable_audio();
+        clock_.anchor(position, Clock::now());
+        return 0;
+    }
+    try {
+        if (!media_.audio_codec()) media_.open_audio();
+        if (media_.audio_codec() && !audio_.open(media_.audio_codec(), audio_buffer_, sample_rate, speed))
+            throw std::runtime_error("cannot open audio output");
+    } catch (const std::runtime_error &) {
+        audio_.close();
+        media_.disable_audio();
+        clock_.anchor(position, Clock::now());
+        return 0;
+    }
+    if (!audio_.opened()) {
+        clock_.anchor(position, Clock::now());
+        return 0;
+    }
+    if (media_.seekable()) {
+        if (!seek(position, speed)) {
+            audio_.close();
+            media_.disable_audio();
+            clock_.anchor(position, Clock::now());
+            return 0;
+        }
+    } else {
+        clock_.reset(position, speed, Clock::now());
+        next_audio_ = position;
+    }
+    return audio_.sample_rate();
 }
 
 void PlaybackScheduler::Track::consume() {
@@ -159,14 +185,9 @@ void PlaybackScheduler::present(double seconds, double now) {
     // Under sustained overload, still show progress at least every 100 ms.
     const bool late = !media_.live() && !first_ && now - seconds > 0.08 * rate() &&
                       Clock::now() - last_display_ < std::chrono::milliseconds(100);
-    if (late || seconds + timestamp_slack < discard_before_) {
-        if (collect_) ++stats.dropped_frames;
-    } else {
-        measure(collect_, stats.display_ms, [&] {
-            output = display_.convert(video_.frame.get(), media_.video_av_stream());
-            if (!output) throw std::runtime_error("video conversion failed");
-        });
-        if (collect_) ++stats.cpu_converted_frames;
+    if (!late && seconds + timestamp_slack >= discard_before_) {
+        output = display_.convert(video_.frame.get(), media_.video_av_stream());
+        if (!output) throw std::runtime_error("video conversion failed");
         position = seconds;
         last_display_ = Clock::now();
         if (first_ && !audio_.opened()) clock_.anchor(seconds, last_display_);
@@ -198,11 +219,7 @@ double PlaybackScheduler::step(double speed) {
 
     if (audio && feed_audio(now, queued)) return 0;
     if (!video_.ready() && !video_.finished()) {
-        bool progressed = false;
-        measure(collect_, stats.decode_ms,
-                [&] { progressed = video_.decode(media_.video_codec(), packet_.get(), eof_); });
-        if (collect_ && video_.ready()) ++stats.decoded_frames;
-        if (progressed) return 0;
+        if (video_.decode(media_.video_codec(), packet_.get(), eof_)) return 0;
     }
 
     // Only read when a decoder needs input. Full queues suppress read-ahead,
