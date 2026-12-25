@@ -127,16 +127,15 @@ TEST_SUITE("player/lifecycle") {
         CHECK(player.snapshot().state == imvideo::State::Idle);
     }
 
-    TEST_CASE("replacing a stalled async open cancels the old session") {
+    TEST_CASE("replacing a stalled async play cancels the old session") {
         StallServer server;
         REQUIRE(server.ok());
         imvideo::Player player;
-        player.open_async(server.url());
+        player.play(server.url());
         REQUIRE(server.connected());
         CHECK(player.snapshot().state == imvideo::State::Opening);
         player.set_volume(0.25F);
-        player.open_async(fixture("frame.xbm"));
-        player.play();
+        player.play(fixture("frame.xbm"));
         REQUIRE(wait_until([&] { return player.snapshot().state == imvideo::State::Ended; }));
         const auto snapshot = player.snapshot();
         const auto frame = player.take_frame();
@@ -146,13 +145,11 @@ TEST_SUITE("player/lifecycle") {
         CHECK(snapshot.error.empty());
     }
 
-    TEST_CASE("async open owns its arguments and publishes a coherent snapshot") {
+    TEST_CASE("async play owns its arguments and starts playing once ready") {
         imvideo::Player player;
         {
-            player.open_async(std::string(fixture("offset.ts")));
+            player.play(std::string(fixture("offset.ts")));
         }
-        REQUIRE(wait_until([&] { return player.snapshot().state == imvideo::State::Paused; }));
-        player.play();
         REQUIRE(wait_until([&] { return player.snapshot().position > 0; }));
         const auto saved = player.snapshot();
         const auto frame = player.take_frame();
@@ -163,14 +160,13 @@ TEST_SUITE("player/lifecycle") {
         CHECK_FALSE(player.take_frame());
     }
 
-    TEST_CASE("async open reports failure and supports immediate replacement") {
+    TEST_CASE("async play reports failure and supports immediate replacement") {
         imvideo::Player player;
-        player.open_async("");
+        player.play("");
         REQUIRE(wait_until([&] { return player.snapshot().state == imvideo::State::Error; }));
         const auto failed = player.snapshot();
-        player.open_async(fixture("clip.mkv"));
-        player.open_async(fixture("frame.xbm"));
-        player.play();
+        player.play(fixture("clip.mkv"));
+        player.play(fixture("frame.xbm"));
         REQUIRE(wait_until([&] { return player.snapshot().state == imvideo::State::Ended; }));
         const auto image = player.snapshot();
         const auto frame = player.take_frame();

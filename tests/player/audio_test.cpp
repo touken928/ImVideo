@@ -19,7 +19,7 @@ TEST_SUITE("player/audio") {
 
     TEST_CASE("video-only source does not enable audio") {
         imvideo::Player player;
-        REQUIRE(player.set_sample_rate(48000));
+        REQUIRE(player.enable_audio(48000));
         REQUIRE(player.open(fixture("frame.xbm")));
         CHECK_FALSE(player.snapshot().has_audio());
         CHECK(player.snapshot().sample_rate == 0);
@@ -37,7 +37,7 @@ TEST_SUITE("player/audio") {
 
     TEST_CASE("produces audio samples and outputs silence when paused") {
         imvideo::Player player;
-        REQUIRE(player.set_sample_rate(48000));
+        REQUIRE(player.enable_audio(48000));
         REQUIRE(player.open(fixture("clip.mkv")));
         CHECK(player.snapshot().has_audio());
         CHECK(player.snapshot().sample_rate == 48000);
@@ -60,7 +60,7 @@ TEST_SUITE("player/audio") {
 
     TEST_CASE("audio filters and queued samples drain before playback ends") {
         imvideo::Player player;
-        REQUIRE(player.set_sample_rate(48000));
+        REQUIRE(player.enable_audio(48000));
         REQUIRE(player.open(fixture("clip.mkv")));
         player.play();
         std::size_t total_frames = 0;
@@ -76,7 +76,7 @@ TEST_SUITE("player/audio") {
         for (const bool loop : {false, true}) {
             CAPTURE(loop);
             imvideo::Player player;
-            REQUIRE(player.set_sample_rate(48000));
+            REQUIRE(player.enable_audio(48000));
             player.set_loop(loop);
             REQUIRE(player.open(fixture("clip.mkv")));
             REQUIRE(player.seek(1.8));
@@ -93,7 +93,7 @@ TEST_SUITE("player/audio") {
 
     TEST_CASE("video does not run ahead of a stalled audio clock") {
         imvideo::Player player;
-        REQUIRE(player.set_sample_rate(48000));
+        REQUIRE(player.enable_audio(48000));
         REQUIRE(player.open(fixture("clip.mkv")));
         REQUIRE(player.snapshot().has_audio());
         player.play();
@@ -110,7 +110,7 @@ TEST_SUITE("player/audio") {
         for (const double speed : {0.5, 2.0}) {
             CAPTURE(speed);
             imvideo::Player player;
-            REQUIRE(player.set_sample_rate(48000));
+            REQUIRE(player.enable_audio(48000));
             REQUIRE(player.open(fixture("clip.mkv")));
             REQUIRE(player.snapshot().has_audio());
             REQUIRE(player.snapshot().seekable);
@@ -143,7 +143,7 @@ TEST_SUITE("player/audio") {
         for (const auto *name : {"delayed.mkv", "gap.mkv"}) {
             CAPTURE(name);
             imvideo::Player player;
-            REQUIRE(player.set_sample_rate(48000));
+            REQUIRE(player.enable_audio(48000));
             REQUIRE(player.open(fixture(name)));
             REQUIRE(player.snapshot().has_audio());
             player.play();
@@ -166,7 +166,7 @@ TEST_SUITE("player/audio") {
         CHECK_FALSE(player.snapshot().has_audio());
         CHECK(player.snapshot().sample_rate == 0);
 
-        REQUIRE(player.set_sample_rate(48000));
+        REQUIRE(player.enable_audio(48000));
         CHECK(player.snapshot().has_audio());
         CHECK(player.snapshot().sample_rate == 48000);
 
@@ -177,7 +177,7 @@ TEST_SUITE("player/audio") {
             return frames > 0;
         }));
 
-        REQUIRE(player.set_sample_rate(44100));
+        REQUIRE(player.enable_audio(44100));
         CHECK(player.snapshot().sample_rate == 44100);
         std::size_t reconfigured_frames = 0;
         REQUIRE(wait_until([&] {
@@ -185,7 +185,7 @@ TEST_SUITE("player/audio") {
             return reconfigured_frames > 0;
         }));
 
-        REQUIRE(player.set_sample_rate(0));
+        player.disable_audio();
         CHECK_FALSE(player.snapshot().has_audio());
         CHECK(player.snapshot().sample_rate == 0);
         player.close();

@@ -35,10 +35,8 @@ frame returned by `take_frame()`.
 #include <imvideo.hpp>
 
 imvideo::Player player;
-
-player.set_sample_rate(48000); // Optional: enable audio (0 disables)
-player.open_async("movie.mp4");
-player.play();                 // Safe to call while Opening
+player.enable_audio(48000); // Optional: enable stereo float32 PCM output
+player.play("movie.mp4");   // Opens asynchronously and starts playing
 
 // In the UI loop
 const auto status = player.snapshot();
@@ -54,15 +52,16 @@ if (status.state == imvideo::State::Error) {
 
 ### API Notes
 
-- **Opening**: `open()` waits for initialization and returns a success flag;
-  `open_async()` runs probing on the worker thread. Both replace any active
-  session and enter `Paused` once ready unless `play()` was called while
-  `Opening`. Calling `close()` from another thread interrupts a blocking `open()`.
-- **Controls**: Call controls from one thread. `set_volume()`, `set_loop()`, and
-  `set_sample_rate()` take effect immediately and persist across opens.
-  Seekable inputs support `0.25x`–`4.0x` playback via `set_speed()`; live sources
-  stay at `1.0x`. `seek()` waits for the demuxer; playing from `Ended` restarts
-  a seekable input.
+- **Opening**: `play(uri)` opens asynchronously on the worker thread and starts
+  playing once ready. `open(uri)` waits for initialization and enters `Paused`
+  so callers can inspect metadata or `seek()` before calling `play()`. Both
+  replace any active session; calling `close()` from another thread interrupts a
+  blocking `open()`.
+- **Controls**: Call controls from one thread. `set_volume()`, `set_loop()`,
+  `enable_audio()`, and `disable_audio()` take effect immediately and persist
+  across opens. Seekable inputs support `0.25x`–`4.0x` playback via
+  `set_speed()`; live sources stay at `1.0x`. `seek()` waits for the demuxer;
+  calling `play()` from `Ended` restarts a seekable input.
 - **Frames & Status**: `snapshot()` returns one consistent read of `state`,
   `position`, `duration` (`std::optional<double>`), `speed`, `volume`, `loop`,
   `seekable`, `live`, `sample_rate`, and `error`. `take_frame()` returns each

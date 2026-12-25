@@ -16,11 +16,10 @@ public:
         constexpr SDL_AudioSpec spec{SDL_AUDIO_F32, 2, 48000};
         audio_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, audio_callback, &player_);
         if (audio_) {
-            player_.set_sample_rate(spec.freq);
+            player_.enable_audio(spec.freq);
             SDL_ResumeAudioStreamDevice(audio_);
         }
-        player_.open_async(uri);
-        player_.play();
+        player_.play(uri);
     }
 
     ~PlayerView() {

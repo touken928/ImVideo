@@ -71,11 +71,11 @@ public:
     Player(const Player &) = delete;
     Player &operator=(const Player &) = delete;
 
-    // Pass a file path, HTTP(S) URL, or RTSP URL. Both calls replace the old
-    // session and enter Paused once ready (unless play() was called while
-    // Opening). open waits for initialization; open_async reports via snapshot.
+    // Pass a file path, HTTP(S) URL, or RTSP URL. Both calls replace any
+    // previous session. open waits for initialization and enters Paused.
+    // play(uri) opens asynchronously and starts playing once ready.
     [[nodiscard]] bool open(std::string_view uri);
-    void open_async(std::string_view uri);
+    void play(std::string_view uri);
     // Serialize controls on one thread. close may also interrupt a blocking
     // open from another thread once the state reaches Opening.
     void close();
@@ -85,10 +85,11 @@ public:
     void stop();
     // Waits for the demuxer, including any in-flight network read.
     bool seek(double seconds);
-    bool set_speed(double speed);      // 0.25 to 4 on seekable inputs
-    void set_volume(float volume);     // 0 to 1, retained across opens
-    void set_loop(bool loop);          // retained across opens
-    bool set_sample_rate(int rate_hz); // audio PCM Hz (0 disables audio), retained across opens
+    bool set_speed(double speed);       // 0.25 to 4 on seekable inputs
+    void set_volume(float volume);      // 0 to 1, retained across opens
+    void set_loop(bool loop);           // retained across opens
+    bool enable_audio(int sample_rate); // stereo float32 PCM Hz (> 0), retained across opens
+    void disable_audio();               // retained across opens
 
     // Take the latest decoded video frame once. Returns an empty Frame if no
     // new frame has been produced since the previous call.

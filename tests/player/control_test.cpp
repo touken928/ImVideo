@@ -67,12 +67,13 @@ TEST_SUITE("player/control") {
         CHECK(player.snapshot().volume == doctest::Approx(1.0F).epsilon(1e-6));
     }
 
-    TEST_CASE("validates sample rate and preserves settings across opens") {
+    TEST_CASE("validates audio sample rate and preserves settings across opens") {
         imvideo::Player player;
 
-        CHECK_FALSE(player.set_sample_rate(-1));
-        CHECK(player.set_sample_rate(48000));
-        CHECK(player.set_sample_rate(0));
+        CHECK_FALSE(player.enable_audio(-1));
+        CHECK_FALSE(player.enable_audio(0));
+        CHECK(player.enable_audio(48000));
+        player.disable_audio();
 
         player.set_volume(0.25F);
         player.set_loop(true);

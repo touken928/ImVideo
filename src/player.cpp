@@ -49,7 +49,6 @@ struct Player::Impl {
     std::optional<double> pending_seek;
     bool seek_ok = false;
     bool resume_pending = false;
-    bool play_on_ready = false;
 
     ~Impl() {
         close();
@@ -72,7 +71,6 @@ struct Player::Impl {
 
     void fail(std::string message) {
         if (stopped()) return;
-        play_on_ready = false;
         pending_sample_rate.reset();
         pending_seek.reset();
         status.error = std::move(message);
@@ -104,15 +102,26 @@ struct Player::Impl {
         clear_frame();
         pending_sample_rate.reset();
         pending_seek.reset();
-        seek_ok = resume_pending = play_on_ready = false;
+        seek_ok = resume_pending = false;
     }
 
-    void start(std::string uri) {
+    void start(std::string uri, bool autoplay) {
         close();
         std::lock_guard lock(mutex);
         stop.store(false, std::memory_order_release);
         status.state = State::Opening;
-        worker = std::thread(&Impl::run, this, std::move(uri), desired_sample_rate);
+        worker = std::thread(&Impl::run, this, std::move(uri), desired_sample_rate, autoplay);
+    }
+
+    void apply_sample_rate(int rate_hz) {
+        std::unique_lock lock(mutex);
+        desired_sample_rate = rate_hz;
+        const auto state = status.state;
+        if (state == State::Paused || state == State::Playing || state == State::Ended) {
+            pending_sample_rate = rate_hz;
+            changed.notify_all();
+            changed.wait(lock, [&] { return !pending_sample_rate || stopped() || status.state == State::Error; });
+        }
     }
 
     CommandResult handle_commands(PlaybackScheduler &playback, std::unique_lock<std::mutex> &lock) {
@@ -147,7 +156,7 @@ struct Player::Impl {
         return CommandResult::None;
     }
 
-    void run(std::string uri, int sample_rate) {
+    void run(std::string uri, int sample_rate, bool autoplay) {
         session.emplace(audio_buffer);
         if (auto err = session->open(uri, sample_rate, stop); !err) {
             std::lock_guard lock(mutex);
@@ -165,7 +174,8 @@ struct Player::Impl {
         auto initial = session->initial_status();
         initial.volume = status.volume;
         initial.loop = status.loop;
-        initial.state = std::exchange(play_on_ready, false) ? State::Playing : State::Paused;
+        initial.state = autoplay ? State::Playing : State::Paused;
+        if (autoplay) session->resume();
         status = std::move(initial);
         sync_audio_playing();
         changed.notify_all();
@@ -227,15 +237,15 @@ Player &Player::operator=(Player &&) noexcept = default;
 
 bool Player::open(std::string_view uri) {
     if (!impl_) return false;
-    impl_->start(std::string(uri));
+    impl_->start(std::string(uri), false);
     std::unique_lock lock(impl_->mutex);
     impl_->changed.wait(lock, [&] { return impl_->stopped() || impl_->status.state != State::Opening; });
     return !impl_->stopped() && impl_->status.state != State::Error;
 }
 
-void Player::open_async(std::string_view uri) {
+void Player::play(std::string_view uri) {
     if (!impl_) return;
-    impl_->start(std::string(uri));
+    impl_->start(std::string(uri), true);
 }
 
 void Player::close() {
@@ -245,10 +255,6 @@ void Player::close() {
 void Player::play() {
     if (!impl_) return;
     std::unique_lock lock(impl_->mutex);
-    if (impl_->status.state == State::Opening) {
-        impl_->play_on_ready = true;
-        return;
-    }
     if (impl_->status.state == State::Ended) {
         if (!with_unlocked(lock, [&] { return seek(0); })) return;
     }
@@ -258,7 +264,6 @@ void Player::play() {
 void Player::pause() {
     if (!impl_) return;
     std::lock_guard lock(impl_->mutex);
-    impl_->play_on_ready = false;
     if (impl_->status.state == State::Playing) impl_->transition(State::Paused);
 }
 
@@ -302,19 +307,14 @@ void Player::set_loop(bool loop) {
     impl_->status.loop = loop;
 }
 
-bool Player::set_sample_rate(int rate_hz) {
-    if (!impl_ || rate_hz < 0) return false;
-    std::unique_lock lock(impl_->mutex);
-    impl_->desired_sample_rate = rate_hz;
-    const auto state = impl_->status.state;
-    if (state == State::Paused || state == State::Playing || state == State::Ended) {
-        impl_->pending_sample_rate = rate_hz;
-        impl_->changed.notify_all();
-        impl_->changed.wait(lock, [&] {
-            return !impl_->pending_sample_rate || impl_->stopped() || impl_->status.state == State::Error;
-        });
-    }
+bool Player::enable_audio(int sample_rate) {
+    if (!impl_ || sample_rate <= 0) return false;
+    impl_->apply_sample_rate(sample_rate);
     return true;
+}
+
+void Player::disable_audio() {
+    if (impl_) impl_->apply_sample_rate(0);
 }
 
 Frame Player::take_frame() {
